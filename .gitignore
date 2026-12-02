@@ -1,0 +1,14 @@
+node_modules/
+.DS_Store
+*.log
+.secrets.env
+.secrets.env.tmp
+.env
+.env.*
+.dev.vars
+.wrangler/
+worker/public/
+worker/.agent-stage/
+glasses/g2/dist/
+*.ehpk
+pair-qr.png

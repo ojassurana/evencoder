@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d0c">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>EvenCoder</title>
+<style>
+  :root {
+    --bg: #0b0d0c; --panel: #141716; --panel2: #1b1f1d; --line: #262b28; --text: #ecefec; --muted: #8d958f;
+    --accent: #3ddc84; --accent-ink: #04160b; --warn: #e8b23d; --bad: #ff6b5f; --glass: #5dff9e;
+    --r: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  .app { max-width: 680px; margin: 0 auto; padding: calc(12px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
+
+  /* top bar */
+  .top { display: flex; align-items: center; gap: 12px; }
+  .brand { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .state { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex: none; }
+  body[data-state="on"] .dot { background: var(--accent); box-shadow: 0 0 0 4px rgba(61, 220, 132, .15); }
+  body[data-state="off"] .dot { background: var(--muted); }
+  #headline { font-size: 14px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #mic {
+    flex: none; border: 1px solid var(--line); background: var(--panel); border-radius: 999px;
+    padding: 7px 14px; font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
+  }
+  #mic[data-on="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  #mic:disabled { opacity: .5; cursor: default; }
+  #sub { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+  #note { margin: 6px 0 0; font-size: 13px; color: var(--warn); }
+  #note:empty { display: none; }
+
+  /* tabs */
+  .tabs { display: flex; gap: 6px; margin: 16px 0 14px; padding: 4px; background: var(--panel); border-radius: 12px; }
+  .tabs button { flex: 1; border: 0; background: transparent; padding: 9px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .tabs button[aria-selected="true"] { background: var(--panel2); color: var(--text); }
+  .count { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 10px; background: var(--line); font-size: 12px; }
+
+  /* artifact list */
+  #list { display: grid; gap: 10px; }
+  .card {
+    display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; text-align: left;
+    padding: 10px; border: 1px solid var(--line); background: var(--panel); border-radius: var(--r); cursor: pointer;
+  }
+  .card > span { min-width: 0; }
+  .card .del {
+    width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted);
+    display: grid; place-items: center; font-size: 18px; line-height: 1;
+  }
+  .card.signin { border-color: var(--warn); }
+  .card.signin .pill { background: var(--warn); color: #1d1300; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 12px; padding-bottom: 2px; scrollbar-width: none; }
+  .chips button {
+    flex: none; border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 6px 12px; font-size: 13px; color: var(--muted);
+  }
+  .chips button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  h3.proj { margin: 14px 2px 8px; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  h3.proj:first-child { margin-top: 0; }
+  .signin-box { width: 100%; padding: 28px 20px; display: grid; gap: 14px; justify-items: center; text-align: center; background: var(--panel); }
+  .signin-box p { margin: 0; color: var(--muted); font-size: 14px; }
+  .signin-box .code { font: 700 30px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .08em; color: var(--text); padding: 10px 16px; border: 1px dashed var(--warn); border-radius: 12px; }
+  .signin-box a.go, .signin-box button {
+    display: inline-block; width: 100%; max-width: 360px; padding: 14px; border-radius: 12px; text-decoration: none; font-weight: 700;
+  }
+  .signin-box a.go { background: var(--accent); color: var(--accent-ink); }
+  .signin-box button { border: 1px solid var(--line); background: var(--panel2); }
+  .signin-box .url { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .card.new { border-color: var(--accent); }
+  .thumb {
+    width: 64px; height: 64px; border-radius: 10px; background: var(--panel2) center / cover no-repeat;
+    display: grid; place-items: center; color: var(--muted); overflow: hidden;
+  }
+  .thumb svg { width: 26px; height: 26px; }
+  .card b { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card small { display: block; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .meta { display: flex; gap: 8px; margin-top: 3px; font-size: 12px; color: var(--muted); }
+  .pill { padding: 1px 7px; border-radius: 999px; background: var(--panel2); text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; font-weight: 700; }
+  #empty { padding: 28px 18px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r); }
+  #empty b { display: block; color: var(--text); margin-bottom: 6px; }
+
+  /* viewer */
+  #viewer { position: fixed; inset: 0; z-index: 10; background: var(--bg); display: flex; flex-direction: column; }
+  .vbar {
+    display: flex; align-items: center; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .vbar button, .vbar a {
+    flex: none; border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; padding: 7px 11px; font-size: 14px;
+    color: var(--text); text-decoration: none;
+  }
+  .vtitle { min-width: 0; flex: 1; }
+  .vtitle b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vtitle span { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vscroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  #v-body { background: #000; display: grid; place-items: center; min-height: 40vh; }
+  #v-body img, #v-body video { display: block; max-width: 100%; max-height: 70vh; }
+  #v-body iframe { display: block; width: 100%; height: 70vh; border: 0; background: #fff; }
+  #v-body audio { width: calc(100% - 32px); margin: 40px 16px; }
+  #v-body pre {
+    margin: 0; width: 100%; padding: 14px 16px; max-height: 70vh; overflow: auto; background: var(--panel);
+    font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .vhint { padding: 8px 16px; font-size: 12.5px; color: var(--muted); }
+  .comments { padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); }
+  .comments h2 { margin: 0 0 10px; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  #v-comments { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+  #v-comments li { padding: 9px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+  #v-comments li small { display: block; color: var(--muted); font-size: 11.5px; margin-bottom: 2px; }
+  #v-comments .none { color: var(--muted); background: transparent; border-style: dashed; }
+  .composer { display: flex; gap: 8px; }
+  .composer input {
+    flex: 1; min-width: 0; min-height: 46px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+  }
+  .composer button { min-height: 46px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel2); font-weight: 600; }
+  #v-speak {
+    width: 100%; margin-top: 8px; min-height: 46px; border: 1px solid transparent; border-radius: 12px; background: var(--accent);
+    color: var(--accent-ink); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  #v-speak[data-active="true"] { background: var(--panel2); color: var(--accent); border-color: var(--accent); }
+
+  /* glasses tab */
+  .glasses { width: 100%; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: #050605; color: var(--glass); font: 13px/1.35 -apple-system, sans-serif; overflow: hidden; }
+  #g-frame { display: block; width: 100%; height: auto; filter: sepia(1) saturate(8) hue-rotate(70deg) brightness(.9); }
+  #g-strip { margin: 6px 2px 0; font: inherit; white-space: nowrap; overflow: hidden; }
+  h2.sec { margin: 18px 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  #send { display: flex; gap: 8px; }
+  #text { flex: 1; min-width: 0; min-height: 46px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  #send button { min-height: 46px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel2); font-weight: 600; }
+  .hint { margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+  #devices { display: grid; gap: 10px; }
+  .dev { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+  .dev.active { border-color: var(--accent); }
+  .dev b { display: flex; align-items: center; gap: 8px; font-size: 15px; min-width: 0; }
+  .dev b span.n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .on { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dev .on.yes { background: var(--accent); }
+  .dev .acts { display: flex; gap: 6px; }
+  .dev .acts button { border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; padding: 7px 10px; font-size: 13px; }
+  .dev .acts button.use { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
+  .badge { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); }
+  pre.cmd { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+</style>
+</head>
+<body data-state="offline">
+<div class="app">
+  <header class="top">
+    <span class="brand">EvenCoder</span>
+    <div class="state" aria-live="polite"><span class="dot"></span><h1 id="headline">Starting...</h1></div>
+    <button id="mic" type="button" disabled data-on="false">Mic</button>
+  </header>
+  <p id="sub"></p>
+  <p id="note"></p>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="artifacts" aria-selected="true">On phone <span class="count" id="count">0</span></button>
+    <button role="tab" data-tab="devices" aria-selected="false">Devices <span class="count" id="dcount">0</span></button>
+    <button role="tab" data-tab="glasses" aria-selected="false">Glasses</button>
+  </nav>
+
+  <section id="tab-artifacts">
+    <div class="chips" id="chips" role="toolbar" aria-label="Projects"></div>
+    <div id="list"></div>
+    <div id="empty"><b>Nothing here yet</b>When an agent makes an image, page, PDF or video, it shows up here.<br>Or say "show me that on my phone".</div>
+  </section>
+
+  <section id="tab-devices" hidden>
+    <div id="devices"></div>
+    <h2 class="sec">Add a computer</h2>
+    <p class="hint" style="margin:0 0 10px">On the computer, run this, then type the code it prints:</p>
+    <pre class="cmd" id="install-cmd">curl -fsSL https://evencoder.ojassurana.com/install | bash</pre>
+    <form id="pair" class="composer" style="margin-top:10px">
+      <input id="pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Code, e.g. K7QP-2MXD" aria-label="Pairing code">
+      <button type="submit">Add</button>
+    </form>
+    <p class="hint" id="pair-msg" aria-live="polite"></p>
+  </section>
+
+  <section id="tab-glasses" hidden>
+    <div class="glasses" aria-label="What the glasses show">
+      <canvas id="g-frame" width="576" height="252"></canvas>
+      <pre id="g-strip"></pre>
+    </div>
+    <h2 class="sec">Type instead of talking</h2>
+    <form id="send">
+      <input id="text" type="text" autocomplete="off" autocapitalize="off" placeholder="how's the claude one doing?" aria-label="Instruction">
+      <button type="submit">Send</button>
+    </form>
+    <p class="hint">Tap the glasses: mic on/off. Double-tap: leave. <span id="mode"></span></p>
+  </section>
+</div>
+
+<section id="viewer" hidden aria-label="Artifact">
+  <div class="vbar">
+    <button id="v-back" type="button" aria-label="Back">&#8249; Back</button>
+    <div class="vtitle"><b id="v-title"></b><span id="v-meta"></span></div>
+    <a id="v-open" target="_blank" rel="noopener">Open</a>
+    <button id="v-delete" type="button" aria-label="Remove from phone">Remove</button>
+  </div>
+  <div class="vscroll">
+    <div id="v-body"></div>
+    <p class="vhint" id="v-hint" hidden></p>
+    <div class="comments">
+      <h2>Comments</h2>
+      <ol id="v-comments"></ol>
+      <form class="composer" id="v-form">
+        <input id="v-text" type="text" autocomplete="off" placeholder="Add a comment" aria-label="Comment">
+        <button type="submit">Send</button>
+      </form>
+      <button id="v-speak" type="button" data-active="false">Speak a comment</button>
+    </div>
+  </div>
+</section>
+<script src="app.js" defer></script>
+</body>
+</html>

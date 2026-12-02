@@ -1,0 +1,27 @@
+{
+  "name": "evencoder-glasses",
+  "version": "0.1.0",
+  "private": true,
+  "description": "EvenCoder: the glasses/phone app (g2/) and the computer agent (agent.mjs).",
+  "type": "module",
+  "scripts": {
+    "build": "node g2/build.mjs",
+    "typecheck": "tsc --noEmit -p g2",
+    "package": "node g2/build.mjs --package && evenhub pack g2/app.json g2/dist -o evencoder.ehpk --sdk-ver 0.0.16",
+    "agent": "node agent.mjs run"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16",
+    "@evenrealities/evenhub-cli": "^0.2.0",
+    "@evenrealities/evenhub-simulator": "^0.9.5",
+    "esbuild": "^0.25.0",
+    "lz4js": "^0.2.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,13 @@
+#!/bin/bash
+# EvenCoder: in EvenCoder terminals, web links open on the phone (Even app), not on this Mac.
+# Anything that is not an http(s) link goes to the real macOS `open`.
+url=""
+for a in "$@"; do case "$a" in http://*|https://*) url="$a" ;; esac; done
+if [ -n "$url" ] && [ -n "$EVENCODER_OPEN" ]; then
+  if curl -fsS -m 5 -X POST "$EVENCODER_OPEN" -H "x-evencoder: $EVENCODER_OPEN_TOKEN" \
+      --data-urlencode "url=$url" --data-urlencode "pane=$TMUX_PANE" >/dev/null 2>&1; then
+    echo "[EvenCoder] opened on your phone: $url" >&2
+    exit 0
+  fi
+fi
+exec /usr/bin/open "$@"

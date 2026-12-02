@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# evencoder: manage the EvenCoder agent on this computer.
+set -euo pipefail
+DIR="${EVENCODER_HOME:-$HOME/.evencoder}"
+APP="$DIR/app"
+NODE="$(cat "$DIR/node-path" 2>/dev/null || command -v node || true)"
+SERVER="$(sed -n 's/.*"server": *"\([^"]*\)".*/\1/p' "$DIR/config.json" 2>/dev/null | head -1)"
+SERVER="${SERVER:-${EVENCODER_SERVER:-https://evencoder.ojassurana.com}}"
+LABEL="com.ojassurana.evencoder"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+UNIT="$HOME/.config/systemd/user/evencoder.service"
+
+svc() { # svc start|stop|status
+  case "$(uname -s)" in
+    Darwin)
+      case "$1" in
+        start) launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true; launchctl bootstrap "gui/$(id -u)" "$PLIST" ;;
+        stop) launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true ;;
+        status) launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E "state =|pid =" || echo "not running" ;;
+      esac ;;
+    *)
+      if [ -f "$UNIT" ] && systemctl --user show-environment >/dev/null 2>&1; then
+        case "$1" in
+          start) systemctl --user daemon-reload; systemctl --user enable --now evencoder.service >/dev/null; systemctl --user restart evencoder.service ;;
+          stop) systemctl --user stop evencoder.service ;;
+          status) systemctl --user --no-pager status evencoder.service | head -5 ;;
+        esac
+      else
+        case "$1" in
+          start) pkill -f "$APP/agent.mjs run" 2>/dev/null || true; nohup "$NODE" "$APP/agent.mjs" run >> "$DIR/agent.log" 2>&1 & echo "started (pid $!)" ;;
+          stop) pkill -f "$APP/agent.mjs run" && echo stopped || echo "not running" ;;
+          status) pgrep -fl "$APP/agent.mjs run" || echo "not running" ;;
+        esac
+      fi ;;
+  esac
+}
+
+case "${1:-help}" in
+  pair) shift; "$NODE" "$APP/agent.mjs" pair "$@" && svc start ;;
+  start|restart) svc start; echo "EvenCoder agent started." ;;
+  stop) svc stop ;;
+  status) svc status; [ -f "$DIR/config.json" ] && echo "paired: yes ($SERVER)" || echo "paired: no (run: evencoder pair)" ;;
+  logs) tail -n "${2:-60}" -f "$DIR/agent.log" ;;
+  attach) exec tmux attach ;;
+  update) curl -fsSL "$SERVER/install" | bash ;;
+  run) shift; exec "$NODE" "$APP/agent.mjs" run "$@" ;;
+  uninstall)
+    svc stop || true
+    rm -f "$PLIST" "$UNIT"
+    rm -rf "$APP" "$DIR/bin" "$DIR/node"
+    rm -f "$HOME/.local/bin/evencoder"
+    echo "Removed EvenCoder (pairing kept in $DIR/config.json; delete it to forget this computer)." ;;
+  *) cat <<USAGE
+evencoder - control this computer from Even G2 glasses
+
+  evencoder pair       get a new pairing code (then enter it in the phone app)
+  evencoder status     is the agent running and paired
+  evencoder logs       follow the agent log
+  evencoder restart    restart the agent
+  evencoder stop       stop it until the next restart/login
+  evencoder attach     see the same terminals here (tmux attach)
+  evencoder update     reinstall the latest version
+  evencoder uninstall  remove it
+USAGE
+  ;;
+esac
