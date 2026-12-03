@@ -12,6 +12,6 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "evencoder-files" }],
   "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "Account" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account"] }],
-  "vars": { "VOICE_REASONING": "none" },
+  "vars": { "VOICE_REASONING": "high" },
   "observability": { "enabled": true }
 }
