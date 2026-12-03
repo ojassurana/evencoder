@@ -100,6 +100,13 @@ export class Voice {
   private turn = 0;
   /** Actions taken in automatic updates since the user last spoke. */
   private ownSteps = 0;
+  /** When the model last finished everything it had to do. */
+  private quietSince = Date.now();
+
+  /** How long the session has had nothing to do (0 while it is working or has updates waiting). */
+  quietFor(): number {
+    return this.responding || this.updates.length || !this.open ? 0 : Date.now() - this.quietSince;
+  }
   /** Recent conversation, kept across sessions (and page reloads, via sessionStorage). */
   private history: HistoryEntry[] = [];
   /** Recap of what came before the current session, fixed when it opens. */
@@ -233,6 +240,7 @@ export class Voice {
         this.carried = this.resumeId ? "" : this.recap();
         this.sendSession(true);
         this.flushPreroll();
+        setTimeout(() => this.flushUpdates(), 400); // updates that came in while connecting
         diag("voice-open", { resume: !!this.resumeId });
         this.host.onState("listening");
       };
@@ -340,7 +348,8 @@ export class Voice {
 
   /** Queue an automatic report for the model to read and explain (no user speech involved). */
   inject(text: string): void {
-    if (!this.open) return;
+    // Also while still connecting: it goes out as soon as the session opens.
+    if (!this.wanted) return;
     this.updates.push(text);
     if (this.updates.length > 4) this.updates.shift();
     this.flushUpdates();
@@ -435,6 +444,7 @@ export class Voice {
         this.updateTurn = false;
         this.host.onBusy(false);
         if (this.reply.trim()) this.host.onReply(this.reply, true);
+        this.quietSince = Date.now();
         setTimeout(() => this.flushUpdates(), 300);
       }
       return;

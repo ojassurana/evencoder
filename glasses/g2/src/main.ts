@@ -60,6 +60,8 @@ class App {
   private lastAskAt = 0;
   /** Background commands running on the computers (from the Activity feed). */
   private jobsRunning = 0;
+  /** The voice session is open with the mic off, handling an update by itself. */
+  private headless = false;
   private alert = "";
   private alertTimer: ReturnType<typeof setTimeout> | undefined;
   private lastSpeechAt = Date.now();
@@ -293,9 +295,16 @@ class App {
         return;
       case "agent_event":
         // An agent finished or asked something, or a long command ended: have the model read it
-        // and say what happened. With the mic off, a plain alert has to do.
-        if (this.micOn && this.voiceState === "listening") this.voice.inject(msg.text);
-        else {
+        // and carry on with the work. With the mic off the voice still wakes up for it (without
+        // listening), does its part, shows the result, and goes back to sleep.
+        if (this.micOn) this.voice.inject(msg.text);
+        else if (this.hubVoice) {
+          if (!this.headless) { this.headless = true; this.voice.start(); }
+          this.voice.inject(msg.text);
+          this.alert = ascii(msg.terminal ? `terminal ${msg.terminal} has news - on it` : `${msg.title || "background job ended"} - on it`);
+          clearTimeout(this.alertTimer);
+          this.alertTimer = setTimeout(() => { this.alert = ""; this.draw(); }, 6000);
+        } else {
           this.alert = ascii(msg.terminal ? `terminal ${msg.terminal} has news - tap to ask` : `${msg.title || "background job ended"} - tap to ask`);
           clearTimeout(this.alertTimer);
           this.alertTimer = setTimeout(() => { this.alert = ""; this.draw(); }, 10000);
@@ -342,6 +351,8 @@ class App {
   private async setMic(on: boolean): Promise<void> {
     if (on === this.micOn) return;
     this.micOn = on;
+    // Turning the mic on during a mic-off wake-up keeps that same session (and its context).
+    this.headless = false;
     diag("mic", { on });
     if (on) {
       this.lastSpeechAt = Date.now();
@@ -375,6 +386,11 @@ class App {
 
   private tick(): void {
     if (this.hub && this.hubOpen) this.hub.send(JSON.stringify({ type: "ping", t: Date.now() }));
+    // Woken with the mic off and finished: close the session again (it is billed while open).
+    if (this.headless && !this.micOn && this.voice.quietFor() > 20000) {
+      this.headless = false;
+      this.voice.stop();
+    }
     if (this.micOn && Date.now() - this.lastSpeechAt > IDLE_OFF_MS) {
       this.line = "mic went to sleep";
       void this.setMic(false);
@@ -447,7 +463,11 @@ class App {
     if (!this.hubVoice) return { text: "Voice is not set up on the server", level: 4 };
     const alert = this.alert ? `! ${this.alert}` : "";
     const jobs = this.jobsRunning ? `${this.jobsRunning} job${this.jobsRunning > 1 ? "s" : ""} running` : "";
-    if (!this.micOn) return { text: fitHead(alert ? `Mic off  |  ${alert}` : `Mic off - tap to talk${jobs ? `  |  ${jobs}` : ""}`, STRIP_PX), level: alert ? 3 : 1 };
+    if (!this.micOn) {
+      // Mic off but the voice is handling an update: show what it is doing.
+      if (this.headless && this.line && !this.lineIsSpeech && Date.now() - this.lineAt < RESULT_MS) return { text: fitHead(`Mic off  |  => ${this.line}`, STRIP_PX), level: 3 };
+      return { text: fitHead(alert ? `Mic off  |  ${alert}` : `Mic off - tap to talk${jobs ? `  |  ${jobs}` : ""}`, STRIP_PX), level: alert ? 3 : 1 };
+    }
     // Words spoken while connecting are kept and sent, so say it is fine to talk.
     if (this.voiceState !== "listening") return { text: fitHead(`Connecting - go ahead and talk${this.voiceDetail ? ` (${ascii(this.voiceDetail)})` : ""}`, STRIP_PX), level: 2 };
     const room = STRIP_PX - 40;
