@@ -11,6 +11,8 @@ import { TOOLS, buildInstructions } from './voice.mjs';
 
 const VOICE_MODEL = 'grok-voice-3.0';
 const ACTIVITY_MAX = 150;
+/** Tools that change what is on the glasses: aimed at another computer, they bring it on screen. */
+const SCREEN_TOOLS = new Set(['open_terminal', 'peek_terminal', 'go_back', 'next_needing_me', 'scroll', 'toolbar']);
 /** Tools that change something: each call is listed on the phone's Activity tab. */
 const ACTIONS = new Set(['start_task', 'add_terminal', 'remove_terminal', 'message_agent', 'message_all_agents', 'run_command', 'answer_prompt', 'interrupt', 'press_key', 'label_terminal', 'switch_device', 'add_device', 'rename_device', 'remove_device', 'background_job']);
 const PAIR_TTL = 10 * 60 * 1000;
@@ -255,9 +257,17 @@ export class Account extends DurableObject {
     const devices = { list, active: list.find((d) => d.id === act) ?? null };
     // Words speech-to-text gets wrong in this context, plus every terminal and computer name.
     const terms = new Set(['tmux', 'Claude', 'Claude Code', 'Pi', 'Exa', 'EvenCoder', 'git', 'npm', 'Cloudflare', 'Worker', 'localhost', ...(r.keyterms ?? []), ...list.map((d) => d.name)]);
+    // The other online computers, so the voice can work on them without switching.
+    const others = [];
+    for (const d of list) {
+      if (d.id === act || !d.online) continue;
+      const o = (await this.ctx.storage.get(`roster:${d.id}`)) ?? {};
+      others.push({ name: d.name, roster: o.roster ?? [], jobs: o.jobs ?? [], projects: (o.projects ?? []).slice(0, 8) });
+      for (const k of (o.keyterms ?? []).slice(0, 30)) terms.add(k);
+    }
     return {
       type: 'voice_config', model: VOICE_MODEL, reasoning: this.env.VOICE_REASONING || 'none',
-      instructions: buildInstructions(r.online === false ? [] : r.roster ?? [], phone, devices, { projects: r.projects ?? [], jobs: online ? r.jobs ?? [] : [] }),
+      instructions: buildInstructions(r.online === false ? [] : r.roster ?? [], phone, devices, { projects: r.projects ?? [], jobs: online ? r.jobs ?? [] : [], others }),
       tools: TOOLS, keyterms: [...terms].filter(Boolean).slice(0, 100),
     };
   }
@@ -331,7 +341,8 @@ export class Account extends DurableObject {
       }
       case 'roster': {
         await this.ctx.storage.put(`roster:${id}`, { roster: msg.roster ?? [], keyterms: msg.keyterms ?? [], projects: msg.projects ?? [], jobs: msg.jobs ?? [] });
-        if (id === act) this.toClients(await this.voiceConfig());
+        // Every computer's terminals are in the voice instructions, not only the one on the glasses.
+        this.toClients(await this.voiceConfig());
         return;
       }
       case 'tool_result': {
@@ -445,11 +456,19 @@ export class Account extends DurableObject {
     }
     const act = await this.active();
     const list = await this.deviceList();
-    const dev = list.find((d) => d.id === act);
+    // `device` sends this to another computer without changing the one on the glasses.
+    const { device: want, ...rest } = args;
+    let dev = list.find((d) => d.id === act);
+    if (want !== undefined && want !== null && String(want).trim()) {
+      dev = await this.findDevice(want);
+      if (!dev) return { output: `No paired computer matches "${want}". Computers: ${list.map((d) => `${d.n}. ${d.name}${d.online ? '' : ' (offline)'}`).join('; ') || 'none'}.`, label: `no computer "${String(want).slice(0, 20)}"` };
+    }
     if (!dev) return { output: 'No computer is paired yet. Ask the user to run the installer on a computer and say the code it prints (add_device).', label: 'no computer paired' };
     const ws = this.deviceSocket(dev.id);
-    if (!ws) return { output: `${dev.name} is offline, so nothing was done there. It reconnects by itself; or switch_device to another computer.`, label: `${dev.name} offline` };
-    this.send(ws, { type: 'tool', id: msg.id, cid, name: msg.name, args, turn: msg.turn ?? 0 });
+    if (!ws) return { output: `${dev.name} is offline, so nothing was done there. It reconnects by itself; or use another computer.`, label: `${dev.name} offline` };
+    // Looking at a terminal on another computer: bring that computer onto the glasses first.
+    if (dev.id !== act && SCREEN_TOOLS.has(msg.name)) await this.setActive(dev.id);
+    this.send(ws, { type: 'tool', id: msg.id, cid, name: msg.name, args: rest, turn: msg.turn ?? 0 });
     return null;
   }
 

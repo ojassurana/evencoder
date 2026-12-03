@@ -29,8 +29,16 @@ export interface VoiceHost {
   onBusy(busy: boolean): void;
 }
 
-/** Tools an automatic update may still use: showing and reading, never acting. */
-const UPDATE_OK = new Set(["show_on_phone", "check_status", "find_in_terminals", "list_artifacts", "read_comments", "web_search"]);
+/**
+ * Automatic updates (work the voice started finished, asked something, or a command ended) let
+ * the model keep managing that work. A few things stay the user's alone: answering or approving
+ * what an agent asks, keys that could do that, deleting, and pairing or switching computers.
+ */
+const NEVER_ON_ITS_OWN = new Set(["answer_prompt", "press_key", "remove_terminal", "add_device", "rename_device", "remove_device", "switch_device", "mic_off", "remove_artifact"]);
+/** Reading and looking: free in any turn, and not counted as steps. */
+const READING = new Set(["check_status", "find_in_terminals", "list_artifacts", "read_comments", "web_search", "list_devices", "show_on_phone", "background_job"]);
+/** Steps the model may take on its own before it has to check in with the user. */
+const MAX_OWN_STEPS = 12;
 
 const CHUNK_BYTES = (SAMPLE_RATE * 2) / 10; // 100 ms
 
@@ -90,6 +98,8 @@ export class Voice {
   private updateTurn = false;
   /** Increases each time the user speaks or types. */
   private turn = 0;
+  /** Actions taken in automatic updates since the user last spoke. */
+  private ownSteps = 0;
   /** Recent conversation, kept across sessions (and page reloads, via sessionStorage). */
   private history: HistoryEntry[] = [];
   /** Recap of what came before the current session, fixed when it opens. */
@@ -321,6 +331,7 @@ export class Voice {
   sendText(text: string): boolean {
     if (!this.open) return false;
     this.turn++;
+    this.ownSteps = 0;
     this.remember("user", text);
     this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
     this.send({ type: "response.create" });
@@ -376,6 +387,7 @@ export class Voice {
       this.heard = "";
       this.speaking = true;
       this.turn++;
+      this.ownSteps = 0;
       return this.host.onSpeech(true);
     }
     if (type === "input_audio_buffer.speech_stopped") {
@@ -429,6 +441,25 @@ export class Voice {
     }
   }
 
+  /** In an automatic update: null if the model may go ahead, else why it must ask the user. */
+  private onItsOwn(name: string, args: unknown): ToolResult | null {
+    if (READING.has(name) && !(name === "background_job" && (args as { action?: string })?.action === "stop")) return null;
+    if (NEVER_ON_ITS_OWN.has(name) || (args as { confirmed?: boolean })?.confirmed === true) {
+      return {
+        output: "Not done: only the user can answer or approve what an agent asks, confirm a deleting command, close terminals or change computers. Tell the user briefly what is being asked and wait for their answer.",
+        label: "waiting for you",
+      };
+    }
+    if (this.ownSteps >= MAX_OWN_STEPS) {
+      return {
+        output: `Not done: you have taken ${MAX_OWN_STEPS} steps on your own since the user last spoke. Tell the user where things stand in a sentence and ask whether to keep going.`,
+        label: "check with you first",
+      };
+    }
+    this.ownSteps++;
+    return null;
+  }
+
   // Per the API: send one function_call_output per call, then a single response.create.
   private async runCalls(): Promise<void> {
     const gen = this.gen;
@@ -439,11 +470,8 @@ export class Voice {
       try { args = JSON.parse(call.args || "{}"); } catch { /* model sent bad JSON: run with nothing */ }
       let result: ToolResult;
       try {
-        // An automatic update is not the user speaking: nothing may be done on its behalf
-        // (it would otherwise answer an agent's question, e.g. trust a folder, by itself).
-        result = this.updateTurn && !UPDATE_OK.has(call.name)
-          ? { output: "Not done: this turn is an automatic update, not the user. Tell the user what happened or what is being asked, and wait for them to decide.", label: "waiting for you" }
-          : await this.host.runTool(call.name, args, this.turn);
+        const held = this.updateTurn ? this.onItsOwn(call.name, args) : null;
+        result = held ?? (await this.host.runTool(call.name, args, this.turn));
       } catch (e) {
         result = { output: `Could not reach the computer: ${e instanceof Error ? e.message : String(e)}`, label: "computer unreachable" };
       }
