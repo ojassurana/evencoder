@@ -362,8 +362,11 @@ class App {
       if (!ok && this.mic.mustStart) this.line = "no microphone here - type instead";
     } else {
       this.speaking = false;
-      this.voice.stop();
       await this.mic.stop();
+      // Muting stops the listening, not the work: if the voice is still on something you
+      // asked for, it finishes (and keeps managing it) and closes once it is quiet.
+      if (this.voice.busy()) this.headless = true;
+      else this.voice.stop();
     }
     this.draw();
   }
@@ -465,6 +468,7 @@ class App {
     const jobs = this.jobsRunning ? `${this.jobsRunning} job${this.jobsRunning > 1 ? "s" : ""} running` : "";
     if (!this.micOn) {
       // Mic off but the voice is handling an update: show what it is doing.
+      if (this.headless && this.thinking) return { text: "Mic off  |  still working on it...", level: 3 };
       if (this.headless && this.line && !this.lineIsSpeech && Date.now() - this.lineAt < RESULT_MS) return { text: fitHead(`Mic off  |  => ${this.line}`, STRIP_PX), level: 3 };
       return { text: fitHead(alert ? `Mic off  |  ${alert}` : `Mic off - tap to talk${jobs ? `  |  ${jobs}` : ""}`, STRIP_PX), level: alert ? 3 : 1 };
     }

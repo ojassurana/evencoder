@@ -103,9 +103,17 @@ export class Voice {
   /** When the model last finished everything it had to do. */
   private quietSince = Date.now();
 
+  /** The user finished a sentence and the answer has not started yet. */
+  private awaitingSince = 0;
+
+  /** Working on something: thinking, running tools, or with an answer or update still to come. */
+  busy(): boolean {
+    return this.wanted && (this.responding || this.calls.length > 0 || this.updates.length > 0 || (this.awaitingSince > 0 && Date.now() - this.awaitingSince < 8000));
+  }
+
   /** How long the session has had nothing to do (0 while it is working or has updates waiting). */
   quietFor(): number {
-    return this.responding || this.updates.length || !this.open ? 0 : Date.now() - this.quietSince;
+    return this.busy() || !this.open ? 0 : Date.now() - this.quietSince;
   }
   /** Recent conversation, kept across sessions (and page reloads, via sessionStorage). */
   private history: HistoryEntry[] = [];
@@ -401,6 +409,7 @@ export class Voice {
     }
     if (type === "input_audio_buffer.speech_stopped") {
       this.speaking = false;
+      this.awaitingSince = Date.now();
       return this.host.onSpeech(false);
     }
 
@@ -419,6 +428,7 @@ export class Voice {
 
     if (type === "response.created") {
       this.responding = true;
+      this.awaitingSince = 0;
       if (!this.updateTurn) this.host.onBusy(true);
       this.reply = "";
       return;
