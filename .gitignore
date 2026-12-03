@@ -12,3 +12,4 @@ worker/.agent-stage/
 glasses/g2/dist/
 *.ehpk
 pair-qr.png
+.zsh_history
