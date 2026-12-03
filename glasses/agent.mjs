@@ -17,6 +17,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { cleanLines, fitLine, wrapLines } from './server/text.mjs';
+import { agentTurns, formatTurns, brief, searchTurns, replyText } from './server/agentlog.mjs';
 
 const VERSION = '1.0.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -174,6 +175,7 @@ async function detectAgents(list) {
   }
   for (const t of list) {
     let agent = 'shell';
+    let agentPid = 0;
     const todo = [t.pid];
     const seen = new Set();
     while (todo.length && agent === 'shell') {
@@ -185,11 +187,13 @@ async function detectAgents(list) {
       if (pid !== t.pid) {
         if (words.includes('claude')) agent = 'claude';
         else if (words.includes('pi') || words.some((w) => w === 'pi-coding-agent')) agent = 'pi';
+        if (agent !== 'shell') agentPid = pid;
       }
       todo.push(...(kids.get(pid) || []));
     }
     const s = stateOf(t.id);
-    if (s.agent !== agent) { s.agent = agent; rosterDirty(); }
+    s.agentPid = agentPid;
+    if (s.agent !== agent) { s.agent = agent; s.asked = ''; s.said = ''; rosterDirty(); }
   }
 }
 
@@ -253,7 +257,7 @@ const BUSY = /(esc to interrupt|ctrl\+c to interrupt|press esc to cancel)/i;
 function stateOf(id) {
   let s = state.get(id);
   if (!s) {
-    s = { hash: '', changedAt: 0, workingSince: 0, status: 'idle', statusSince: Date.now(), unseen: '', tail: '', about: '', aboutHash: '', aboutAt: 0, branch: '', agent: 'shell', note: '', removeAskedAt: 0 };
+    s = { hash: '', changedAt: 0, workingSince: 0, status: 'idle', statusSince: Date.now(), unseen: '', tail: '', about: '', aboutHash: '', aboutAt: 0, branch: '', agent: 'shell', agentPid: 0, asked: '', said: '', note: '', removeAskedAt: 0 };
     state.set(id, s);
   }
   return s;
@@ -306,6 +310,24 @@ function shortName(t) {
   return mates.length > 1 ? `${base}.${mates.indexOf(mates.find((x) => x.id === t.id)) + 1}` : base;
 }
 
+// ---- what an agent terminal's conversation says (its own session log, not the screen)
+
+/** The agent's turns in terminal t, or null for shells / when no log is found. */
+async function convo(t) {
+  const s = stateOf(t.id);
+  if (s.agent === 'shell') return null;
+  return agentTurns({ agent: s.agent, pid: s.agentPid, cwd: t.cwd });
+}
+/** Keeps the terminal list's "asked / said" up to date. Returns the turns. */
+async function refreshBrief(t) {
+  const turns = await convo(t);
+  if (!turns) return null;
+  const s = stateOf(t.id);
+  const b = brief(turns);
+  if (b.asked !== s.asked || b.said !== s.said) { s.asked = b.asked; s.said = b.said; rosterDirty(); }
+  return turns;
+}
+
 // ---- one-line "about" for each terminal (Grok text model, best effort)
 
 const aboutQueue = [];
@@ -322,10 +344,15 @@ async function pumpAbout() {
     while (aboutQueue.length) {
       const id = aboutQueue.shift();
       const s = state.get(id);
+      const t = terminals.find((x) => x.id === id);
+      const turns = t ? await refreshBrief(t).catch(() => null) : null;
       if (!s || !s.tail.trim() || s.aboutHash === s.hash) continue;
-      if (Date.now() - s.aboutAt < 15000) continue;
+      if (Date.now() - s.aboutAt < 15000) { setTimeout(() => queueAbout({ id }), 15000); continue; }
       s.aboutAt = Date.now();
-      const tail = cleanLines(s.tail).slice(-45).join('\n').slice(-3500);
+      // Agents: label from the conversation (what was asked, what it answered) plus the
+      // screen's last lines for anything live (a question, a spinner).
+      const screen = cleanLines(s.tail).slice(turns?.length ? -10 : -45).join('\n');
+      const tail = (turns?.length ? `${formatTurns(turns, 1).slice(-2500)}\n\nScreen now:\n${screen}` : screen).slice(-3500);
       try {
         const r = await fetch(`${SERVER}/device/summary`, {
           method: 'POST',
@@ -500,7 +527,7 @@ function roster() {
       n: t.n, name: shortName(t), project: t.project, folder: tilde(t.cwd), branch: s.branch,
       kind: s.agent === 'shell' ? (SHELLS.test(t.command || '') ? 'shell' : `shell running ${t.command}`) : s.agent,
       status: s.unseen === 'done' ? 'finished, not looked at yet' : s.status === 'needs' ? 'WAITING FOR THE USER' : s.status,
-      about: s.about, minimised: isHidden(t), note: notes[noteKey(t)] || '', since: ago(s.statusSince), current: t.id === currentId,
+      about: s.about, asked: s.asked, said: s.said, minimised: isHidden(t), note: notes[noteKey(t)] || '', since: ago(s.statusSince), current: t.id === currentId,
     };
   });
 }
@@ -721,15 +748,26 @@ function checkWatches() {
     } else if (isShellIdle(t) && Date.now() - s.changedAt > 700) ended = 'finished';
     if (!ended) continue;
     watches.delete(id);
-    const out = cleanLines(s.tail).slice(-30).join('\n').slice(-2500);
-    broadcast({
-      type: 'agent_event',
-      terminal: t.n,
-      text: `${describe(t)} ${ended === 'needs' ? 'is now waiting for the user to answer something' : w.kind === 'command' ? 'finished running the command' : 'finished its turn'}` +
-        ` (it was given: "${w.what.slice(0, 160)}"). Its last output:\n${out || '(empty)'}`,
-    });
-    log(`event: ${t.n} ${shortName(t)} ${ended}`);
+    void reportWatch(t, w, ended);
   }
+}
+async function reportWatch(t, w, ended) {
+  const s = stateOf(t.id);
+  const head = `${describe(t)} ${ended === 'needs' ? 'is now waiting for the user to answer something' : w.kind === 'command' ? 'finished running the command' : 'finished its turn'}` +
+    ` (it was given: "${w.what.slice(0, 160)}").`;
+  let text = '';
+  if (w.kind === 'agent') {
+    // Its actual reply from its log: the screen has scrolled past most of it by now.
+    const turns = await refreshBrief(t).catch(() => null);
+    const last = turns?.[turns.length - 1];
+    if (last?.reply.length) {
+      const screen = ended === 'needs' ? `\nScreen now (the question):\n${cleanLines(s.tail).slice(-16).join('\n')}` : '';
+      text = `${head} Its reply:\n${replyText(last, 3500)}${last.tools.length ? `\n(It ran ${last.tools.length} tools, last: ${last.tools.slice(-3).join(' | ')})` : ''}${screen}`;
+    }
+  }
+  if (!text) text = `${head} Its last output:\n${cleanLines(s.tail).slice(-30).join('\n').slice(-2500) || '(empty)'}`;
+  broadcast({ type: 'agent_event', terminal: t.n, text });
+  log(`event: ${t.n} ${shortName(t)} ${ended}`);
 }
 
 /** The shell command line a run_command produced, then what it printed after it. */
@@ -816,7 +854,7 @@ function dangerCheck(cmd, confirmed) {
 }
 
 const tools = {
-  async check_status({ terminal, lines }) {
+  async check_status({ terminal, lines, turns: count }) {
     const line = (t) => {
       const s = stateOf(t.id);
       const st = s.status === 'needs' ? 'WAITING FOR THE USER' : s.unseen === 'done' ? 'finished (not looked at yet)' : s.status;
@@ -824,10 +862,15 @@ const tools = {
     };
     if (terminal === undefined || terminal === null || terminal === '') {
       for (const t of terminals) if (t.id !== currentId) observe(t, await capture(t.pane, 60), false);
+      for (const t of terminals) await refreshBrief(t).catch(() => null);
       const needs = terminals.filter((t) => stateOf(t.id).status === 'needs').length;
       const working = terminals.filter((t) => stateOf(t.id).status === 'working').length;
+      const full = (t) => {
+        const s = stateOf(t.id);
+        return line(t) + (s.asked ? `\n   last asked: "${s.asked}"` : '') + (s.said ? `\n   last said: ${s.said}` : '');
+      };
       return {
-        output: `${terminals.length} terminals: ${working} working, ${needs} waiting for the user, ${terminals.length - working - needs} idle.\n${terminals.map(line).join('\n') || '(none)'}`,
+        output: `${terminals.length} terminals: ${working} working, ${needs} waiting for the user, ${terminals.length - working - needs} idle.\n${terminals.map(full).join('\n') || '(none)'}\n(For the full reply of one, call check_status with its number.)`,
         label: `${working} working, ${needs} need you`,
       };
     }
@@ -835,11 +878,57 @@ const tools = {
     if (!t) return missing(terminal);
     const raw = await capture(t.pane, 400);
     observe(t, raw, t.id === currentId);
+    const where = `Folder ${tilde(t.cwd)}${stateOf(t.id).branch ? `, branch ${stateOf(t.id).branch}` : ''}. (The screen was not changed.)`;
+    const turns = await refreshBrief(t).catch(() => null);
+    if (turns?.length) {
+      // An agent: its actual words from its session log, then the live screen for menus/questions.
+      const n = Math.max(1, Math.min(5, Number(count) || 1));
+      const screen = cleanLines(raw).slice(-Math.max(8, Math.min(40, Number(lines) || 12))).join('\n');
+      return {
+        output: `${line(t)}\n${where}\n\nConversation (from its log, newest last${turns.length > n ? `; ${turns.length - n} earlier turns not shown, ask with turns=` : ''}):\n${formatTurns(turns, n, { name: AGENT_NAMES[kindOf(t)] })}\n\nScreen right now (bottom lines, for anything it is asking or doing live):\n${screen || '(empty)'}`,
+        label: `read ${t.n} ${shortName(t)}`,
+      };
+    }
     const n = Math.max(10, Math.min(150, Number(lines) || 30));
     return {
-      output: `${line(t)}\nFolder ${tilde(t.cwd)}${stateOf(t.id).branch ? `, branch ${stateOf(t.id).branch}` : ''}. (The screen was not changed.)\nLatest output:\n${cleanLines(raw).slice(-n).join('\n').slice(-7000) || '(empty)'}`,
+      output: `${line(t)}\n${where}\nLatest output:\n${cleanLines(raw).slice(-n).join('\n').slice(-7000) || '(empty)'}`,
       label: `checked ${t.n} ${shortName(t)}`,
     };
+  },
+
+  async find_in_terminals({ query, terminal }) {
+    const q = String(query ?? '').trim();
+    if (!q) return { output: 'Say what to look for.', label: 'find what?' };
+    let list = terminals;
+    if (terminal !== undefined && terminal !== null && terminal !== '') {
+      const t = pick(terminal);
+      if (!t) return missing(terminal);
+      list = [t];
+    }
+    const hits = [];
+    const links = /^(urls?|links?|web ?address(es)?|addresses|website|ports?|localhost)$/i.test(q);
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const t of list) {
+      const turns = await convo(t).catch(() => null);
+      if (turns?.length) {
+        for (const h of searchTurns(turns, q, 8)) {
+          hits.push(`${t.n} ${kindOf(t)} ${shortName(t)} | ${h.ago === 0 ? 'latest turn' : `${h.ago} turns ago`} | ${h.where} (asked "${h.ask}"): ${h.line}`);
+        }
+        continue;
+      }
+      // Shells (or an agent without a readable log): search the scrollback.
+      const lines2 = cleanLines(await capture(t.pane, 3000));
+      let found = 0;
+      for (let k = lines2.length - 1; k >= 0 && found < 6; k--) {
+        const l = lines2[k].toLowerCase();
+        const ok = links ? /\b(https?:\/\/|localhost:\d|127\.0\.0\.1:\d)/.test(l) : l.includes(q.toLowerCase()) || words.every((w) => l.includes(w));
+        if (!ok) continue;
+        found++;
+        hits.push(`${t.n} ${kindOf(t)} ${shortName(t)} | screen, ${lines2.length - 1 - k} lines up: ${[lines2[k - 1], lines2[k], lines2[k + 1]].filter(Boolean).join(' / ').slice(0, 400)}`);
+      }
+    }
+    if (!hits.length) return { output: `Nothing matching "${q}" in ${list.length === 1 ? `terminal ${list[0].n}` : 'any terminal'}. Try other words, or check_status with turns=3 to read more.`, label: `no "${q}"` };
+    return { output: `Matches for "${q}", newest first:\n${hits.slice(0, 20).join('\n')}`, label: `found ${hits.length} for "${q}"` };
   },
 
   async open_terminal({ terminal }) {

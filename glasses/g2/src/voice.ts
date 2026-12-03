@@ -30,7 +30,7 @@ export interface VoiceHost {
 }
 
 /** Tools an automatic update may still use: showing and reading, never acting. */
-const UPDATE_OK = new Set(["show_on_phone", "check_status", "list_artifacts", "read_comments", "web_search"]);
+const UPDATE_OK = new Set(["show_on_phone", "check_status", "find_in_terminals", "list_artifacts", "read_comments", "web_search"]);
 
 const CHUNK_BYTES = (SAMPLE_RATE * 2) / 10; // 100 ms
 

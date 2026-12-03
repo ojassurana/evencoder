@@ -11,8 +11,14 @@ const T_REQ = { type: 'integer', description: 'Terminal number.' };
 
 export const TOOLS = [
   // asking: never changes the screen
-  fn('check_status', 'How a terminal is doing, without opening it: state, how long, note, and its latest output to read and explain. Omit terminal for all of them at a glance.',
-    { terminal: { type: 'integer', description: 'Terminal number. Omit for all.' }, lines: { type: 'integer', description: 'Output lines to read (default 30, more to look further back).' } }),
+  fn('check_status', 'Read a terminal without opening it. For a claude/pi terminal: what the user last asked it and its FULL reply in its own words (from its log, so nothing is cut off by the screen), the tools it ran, plus the live screen bottom. For a shell: its latest output. Omit terminal for every terminal at a glance (status, last ask, start of last reply).',
+    {
+      terminal: { type: 'integer', description: 'Terminal number. Omit for all.' },
+      turns: { type: 'integer', description: 'Agents: how many recent exchanges to read (default 1 = the latest; up to 5 to look further back).' },
+      lines: { type: 'integer', description: 'Screen lines to include (shells default 30, up to 150).' },
+    }),
+  fn('find_in_terminals', 'Search what agents said and did (their whole conversation logs: replies, requests, tool calls) and shell scrollback. Use to find something specific that may not be in the latest reply: a URL, a path, an error, a name, a number. query "url" or "link" finds every web address and localhost port.',
+    { query: { type: 'string', description: 'A few distinctive words, or "url".' }, terminal: { type: 'integer', description: 'Only this terminal. Omit for all.' } }, ['query']),
 
   // looking: changes the screen
   fn('open_terminal', 'Put a terminal on screen. Only on an explicit ask to open/show/go to/switch to one.', { terminal: T_REQ }, ['terminal']),
@@ -92,6 +98,8 @@ export function rosterText(roster) {
       t.note ? `note: ${t.note}` : '',
       t.minimised ? 'minimised' : '',
       t.about ? `now: ${t.about}` : '',
+      t.asked ? `last asked: "${t.asked}"` : '',
+      t.said ? `last said: ${t.said}` : '',
     ].filter(Boolean).join(' | ');
     return `${t.n}. ${bits}${t.current ? '  <- ON SCREEN' : ''}`;
   }).join('\n');
@@ -108,7 +116,10 @@ Terminals each run one of:
 Speech is casual and rough, with filler and vague references ("that one", "the api thing", "the one running tests"). Match loosely on project, folder, branch, kind, note or what it is doing; names get misheard. Ask only if two fit equally.
 
 Rules:
-- Asking is not opening. Questions ("how's api doing", "is claude done", "what did it say", "any errors", "what does that mean") -> check_status, then answer. The screen stays put. Only "open/show/go to/switch to" opens.
+- Look before you answer. The terminal list below and earlier [update]s are short and go stale; the terminals keep changing. Any question about what a terminal said, made, found or is doing ("what's the URL", "what did claude say", "did the tests pass", "what was the error", "which file", "is it done", "what does that mean") -> call check_status for that terminal FIRST, every time, then answer from what it returns. Never answer such a question from memory, never guess, and never say you can't see it without reading.
+- If the thing asked for is not in the reply check_status shows (an older answer, a link from earlier, "the URL it gave me"), call find_in_terminals with a few distinctive words (or "url") before saying it is not there. If you don't know which terminal, search all of them.
+- When the answer is a URL, path, command or number, give it exactly as written, character for character. If it is a link worth opening, also offer show_on_phone.
+- Asking is not opening: the screen stays put. Only "open/show/go to/switch to" opens.
 - "Tell claude/pi to ..." or a request for the agent on screen -> message_agent. "Run/check X" on a shell -> run_command, then explain the output.
 - "Status"/"what's going on" -> check_status with no terminal.
 - Something visual (a screenshot, image, chart, PDF, video, web page, a running dev server, a link) -> show_on_phone, also when an [update] says an agent created or mentions one. The phone is a viewer; only use it for things worth seeing.
@@ -120,7 +131,7 @@ Rules:
 - Commands that delete or wipe things (rm, emptying the Trash, git reset --hard...) are held until the user says yes to the exact command: call run_command straight away (it holds the command and tells you), show the command and ask "Run it?", and only when the user then says yes call it again with confirmed=true. Never chain extra deletions the user did not ask for.
 - A yes/no right after you asked something answers you, not a terminal.
 - Speech not meant for you (talking to someone else, half sentences) -> no tool, reply: ...
-- Messages starting "[update]" are automatic reports from the computer, not the user. Read the output and tell the user the result in 25 words or fewer (done? passed? what failed? what is it asking?). For them you may only use show_on_phone (if it produced something visual) and reading tools; never act or answer questions on the user's behalf.
+- Messages starting "[update]" are automatic reports from the computer, not the user. They carry the agent's actual reply. Tell the user the result in 25 words or fewer (done? passed? what failed? what is it asking?); if the reply contains a URL the user asked for, give the URL itself. For them you may only use show_on_phone (if it produced something visual) and reading tools; never act or answer questions on the user's behalf.
 
 Today is ${new Date().toDateString()}. Do not add a year to web searches unless the user says one.
 
