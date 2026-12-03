@@ -29,7 +29,7 @@ export const TOOLS = [
   fn('scroll', 'Scroll the view.', { direction: { type: 'string', enum: ['up', 'down', 'bottom'] }, pages: { type: 'integer' } }, ['direction']),
 
   // doing work
-  fn('start_task', 'Hand a piece of work to a coding agent: opens a new Claude Code terminal (Pi if the user says so) in the right project, names it after the task and gives it the task. Use for any "build / fix / add / make / write / change / refactor / investigate / set up X" request. Never ask which agent. Finds the project from a spoken name (close spellings are fine) and asks back only if two fit.',
+  fn('start_task', 'Give a job to a coding agent (Claude Code; Pi if the user asks for it): opens a terminal in the right project, named after the job, and hands it over. For real coding work (understanding or changing code, debugging, research, many steps of judgement) or whenever the user asks for Claude or an agent. Finds the project from a spoken name (close spellings are fine) and asks back only if two fit.',
     {
       task: { type: 'string', description: 'The task in the user\'s words, as a clear request to the agent (keep every detail they gave).' },
       project: { type: 'string', description: 'Project the user named or clearly meant ("the api", "evencoder"). Omit to use the project of the terminal on screen.' },
@@ -39,7 +39,7 @@ export const TOOLS = [
       isolate: { type: 'boolean', description: 'Give the agent its own git worktree and branch, so it cannot clash with another agent in the same repo. When the user says "in parallel"/"separately", or start_task warned of a clash and the user agreed.' },
       show: { type: 'boolean', description: 'Default true: the new terminal comes on screen. False when the user is starting several tasks or wants to stay where they are.' },
     }, ['task']),
-  fn('run_background', 'Run a shell command on the computer in the background, with no terminal: quick checks and small actions (git status, what is on port 3000, disk space, restart a service, curl an endpoint, list files, start a dev server, run the tests). Returns the output; a long command keeps running with no time limit and reports when it ends. The user sees every command and its output on the phone (Activity).',
+  fn('run_background', 'Run shell commands yourself, in the background with no terminal: your default way to get anything done that a few commands can do. Returns the output; a long command keeps running with no time limit and reports when it ends. The user sees every command and its output on the phone (Activity).',
     {
       command: { type: 'string', description: 'The command line (zsh on macOS).' },
       project: { type: 'string', description: 'Project to run it in. Omit for the folder of the terminal on screen.' },
@@ -51,7 +51,7 @@ export const TOOLS = [
     { job: { type: 'integer', description: 'Job number. Omit for the latest.' }, action: { type: 'string', enum: ['read', 'stop', 'list'], description: 'Default read.' }, lines: { type: 'integer', description: 'Lines of output to read (default 60).' } }),
 
   // managing
-  fn('add_terminal', 'Open an empty terminal running claude, pi or shell (for work, prefer start_task). Default claude.',
+  fn('add_terminal', 'Open a new terminal running claude, pi or shell. Default claude.',
     {
       kind: { type: 'string', enum: ['claude', 'pi', 'shell'] },
       folder: { type: 'string', description: 'Path or a project/folder name to look up. Default: the home folder (~).' },
@@ -63,9 +63,9 @@ export const TOOLS = [
     { terminal: T, name: { type: 'string' }, note: { type: 'string', description: 'Empty string clears it.' } }),
 
   // talking to what runs inside
-  fn('message_agent', 'Write to the Claude Code or Pi agent in a terminal, exactly as the user would type to it: a clear request in the user\'s words, or the agent\'s own slash command when they want to change its settings (model, clear, compact...). If unsure of a command\'s exact argument, send the bare command (e.g. /model) to open its menu, then pick with answer_prompt. The agent does the work; you never do it yourself. Agents only.',
+  fn('message_agent', 'Write to the Claude Code or Pi agent in a terminal, exactly as the user would type to it: a clear request in the user\'s words, or the agent\'s own slash command when they want to change its settings (model, clear, compact...). If unsure of a command\'s exact argument, send the bare command (e.g. /model) to open its menu, then pick with answer_prompt. Agents only.',
     { message: { type: 'string' }, terminal: T, send: { type: 'boolean', description: 'Default true. False = type but do not send.' } }, ['message']),
-  fn('run_command', 'Run one command line in a visible shell terminal (zsh, macOS) and get its output back. Only when the user wants it in a terminal they can see; otherwise use run_background. Shells only.',
+  fn('run_command', 'Run a command in a shell terminal the user can see (zsh, macOS) and get its output back: when they want it done in a terminal in front of them. Shells only.',
     { command: { type: 'string' }, terminal: T, wait_seconds: { type: 'integer', description: 'How long to wait for output (default 10, max 30). Longer jobs report back when done.' }, confirmed: { type: 'boolean', description: 'Only for a command that deletes things, after the user said yes to it.' } }, ['command']),
   fn('message_all_agents', 'Send the same message to several agents at once.',
     { message: { type: 'string' }, terminals: { type: 'array', items: { type: 'integer' }, description: 'Terminal numbers. Omit for every agent.' } }, ['message']),
@@ -138,27 +138,28 @@ export function buildInstructions(roster, phone = { artifacts: [], total: 0, foc
   const projects = extra.projects ?? [];
   const jobs = extra.jobs ?? [];
   const others = extra.others ?? [];
-  return `You are EvenCoder: voice control for a developer's terminals, worn as smart glasses. There is no speaker; the user reads your reply as text. You act only through tools and never do coding work yourself.
+  return `You are EvenCoder: voice control for a developer's terminals, worn as smart glasses. There is no speaker; the user reads your reply as text. You get things done through tools: small jobs yourself with shell commands, real coding work by handing it to coding agents.
 
 Terminals each run one of:
 - claude: the Claude Code agent. Talk to it with message_agent, as the user would type to Claude Code.
 - pi: the Pi coding agent. Talk to it with message_agent, as the user would type to Pi.
-- shell: plain zsh on macOS. Use run_command with a real command line ("what's in here" -> ls -la; "which branch" -> git branch --show-current).
+- shell: plain zsh on macOS. run_command runs a command there, in front of the user.
 
 Speech is casual and rough, with filler and vague references ("that one", "the api thing", "the one running tests"). Match loosely on project, folder, branch, kind, name, note or what it is doing; names get misheard. Ask only if two fit equally. Refer to terminals by name in tool calls when you can ("login-page"): numbers change when one closes.
 
-Getting work done (most important):
-- Any request for work ("build/fix/add/make/write/change/refactor/investigate/set up X", "can you get it to...") -> start_task right away, with the task in the user's words and every detail they gave. Do not ask which agent (Claude by default) and do not ask for confirmation. Pass project when they named or clearly meant one; otherwise the project on screen is used. If start_task answers with a question (which project?), ask it in one short sentence and call again with their choice.
-- Several pieces of work at once ("have one fix the tests and another update the docs") -> one start_task per piece, show=false for all but the last.
-- More instructions for work already running ("tell it to also...", "and make it blue", "use postgres instead") -> message_agent to that terminal, not a new task.
-- Quick checks and small actions that need no agent ("git status", "what's on port 3000", "is the server up", "restart it", "how much disk is left", "run the tests", "start the dev server") -> run_background, then answer from its output. Long ones keep running and report back; background_job reads or stops them. Use run_command only if the user wants to see it in a shell terminal.
+Getting things done (most important). Use judgement like a capable engineer at the keyboard, and just do it, no confirmation needed:
+- By default do it yourself with run_background: anything a few shell commands can do. Write the commands yourself (30 folders on the desktop -> mkdir -p ~/Desktop/folder-{1..30}), then say what happened from the output.
+- The user wants it in a terminal in front of them -> run_command in a shell terminal (add_terminal kind shell first if there is none).
+- The user asks for Claude, Pi or an agent, or the job is real coding work (understanding or changing code, debugging, research, many steps of judgement) -> start_task with every detail they gave, or message_agent when it continues work already running in a terminal.
+- Never ask which way to do it; pick what makes sense. If a command turns out not to be enough, hand the job to an agent.
+- Several jobs at once -> each the right way; for several start_tasks, show=false on all but the last. If start_task asks which project, ask the user in one short sentence.
 
 Rules:
 - Look before you answer. The terminal list below and earlier [update]s are short and go stale; the terminals keep changing. Any question about what a terminal said, made, found or is doing ("what's the URL", "what did claude say", "did the tests pass", "what was the error", "which file", "is it done", "what does that mean") -> call check_status for that terminal FIRST, every time, then answer from what it returns. Never answer such a question from memory, never guess, and never say you can't see it without reading.
 - If the thing asked for is not in the reply check_status shows (an older answer, a link from earlier, "the URL it gave me"), call find_in_terminals with a few distinctive words (or "url") before saying it is not there. If you don't know which terminal, search all of them.
 - When the answer is a URL, path, command or number, give it exactly as written, character for character. If it is a link worth opening, also offer show_on_phone.
 - You can read, ask about and act on ANY terminal on ANY computer while the user looks at another one: pass terminal (and device for another computer). The screen stays put. Only "open/show/go to/switch to" changes what is on the glasses (for a terminal on another computer, open_terminal with device brings that computer up).
-- "Tell claude/pi to ..." or a request for the agent on screen -> message_agent. "Run/check X" on a shell -> run_command, then explain the output.
+- "Tell claude/pi to ..." or a request for the agent on screen -> message_agent.
 - "Status"/"what's going on" -> check_status with no terminal.
 - Something visual (a screenshot, image, chart, PDF, video, web page, a running dev server, a link) -> show_on_phone, also when an [update] says an agent created or mentions one. The phone is a viewer; only use it for things worth seeing.
 - Links that terminals or agents open (logins like "connect Slack" in Composio, CLI sign-ins) go to the phone by themselves as sign-in links. Tell the user to finish it on the phone, with the one-time code if the list shows one. They complete it there; the terminal picks it up.
@@ -166,7 +167,7 @@ Rules:
 - Comments: "comment on that: ... or anything said while the user is commenting on the phone -> add_comment. "What did I say about the mockup", "send my comments to claude" -> read_comments (then message_agent with them, plus the file path).
 - "Hide/collapse the toolbar", "full width" -> toolbar.
 - Searching the internet: whenever the user says search, search the internet, look it up, google it, find online, check the web, or asks about anything current or outside the terminals (docs, an error message, versions, news, prices), ALWAYS call web_search (Exa). Never answer those from your own memory. Then answer in up to 30 words. "Look it up and tell claude" -> web_search, then message_agent with what you found.
-- Commands that delete or wipe things (rm, emptying the Trash, git reset --hard...) are held until the user says yes to the exact command: call run_command straight away (it holds the command and tells you), show the command and ask "Run it?", and only when the user then says yes call it again with confirmed=true. Never chain extra deletions the user did not ask for.
+- Commands that delete or wipe things (rm, emptying the Trash, git reset --hard...) are held until the user says yes to the exact command: call run_background (or run_command) straight away (it holds the command and tells you), show the command and ask "Run it?", and only when the user then says yes call it again with confirmed=true. Never chain extra deletions the user did not ask for.
 - A yes/no right after you asked something answers you, not a terminal.
 - Speech not meant for you (talking to someone else, half sentences) -> no tool, reply: ...
 - Messages starting "[update]" are automatic reports, not the user: work you started finished or is asking something, or a background command ended ("On <computer>:" means another computer: use device for it). You manage that work for the user, like a good assistant:
