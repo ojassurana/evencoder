@@ -35,6 +35,24 @@ const UPDATE_OK = new Set(["show_on_phone", "check_status", "find_in_terminals",
 const CHUNK_BYTES = (SAMPLE_RATE * 2) / 10; // 100 ms
 
 /**
+ * Each mute, idle sleep or dropped connection starts a fresh xAI session that remembers nothing.
+ * We keep a short log of the conversation and hand the next session a recap of it.
+ */
+const HISTORY_KEY = "evencoder.voice.history";
+/** Older entries are dropped: a stale request should not steer a new session. */
+const HISTORY_MAX_AGE_MS = 30 * 60 * 1000;
+const HISTORY_MAX_ENTRIES = 16;
+const RECAP_MAX_CHARS = 1800;
+const ENTRY_MAX_CHARS = 220;
+
+type HistoryEntry = { at: number; who: "user" | "assistant" | "tool" | "update"; text: string };
+
+const clip = (text: string, max: number) => {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 3)}...` : t;
+};
+
+/**
  * Grok Voice realtime session, run from the phone. Audio goes straight to xAI; the model's
  * function calls are executed by the hub on the computer. The model's own audio is ignored
  * (the glasses have no speaker) - only its transcript is shown.
@@ -63,8 +81,49 @@ export class Voice {
   private updateTurn = false;
   /** Increases each time the user speaks or types. */
   private turn = 0;
+  /** Recent conversation, kept across sessions (and page reloads, via sessionStorage). */
+  private history: HistoryEntry[] = [];
+  /** Recap of what came before the current session, fixed when it opens. */
+  private carried = "";
 
-  constructor(private host: VoiceHost) {}
+  constructor(private host: VoiceHost) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(HISTORY_KEY) || "[]");
+      if (Array.isArray(saved)) this.history = saved.filter((e) => e && typeof e.text === "string" && typeof e.at === "number");
+    } catch { /* storage unavailable or corrupt: start empty */ }
+  }
+
+  private remember(who: HistoryEntry["who"], text: string): void {
+    const t = clip(text, ENTRY_MAX_CHARS);
+    if (!t) return;
+    const now = Date.now();
+    this.history.push({ at: now, who, text: t });
+    this.history = this.history.filter((e) => now - e.at < HISTORY_MAX_AGE_MS).slice(-HISTORY_MAX_ENTRIES);
+    try { sessionStorage.setItem(HISTORY_KEY, JSON.stringify(this.history)); } catch { /* best effort */ }
+  }
+
+  /** The recent conversation as a block for the instructions, or "" when there is none. */
+  private recap(): string {
+    const now = Date.now();
+    const names = { user: "User", assistant: "You", tool: "Done", update: "Update" } as const;
+    const lines: string[] = [];
+    let size = 0;
+    for (const e of this.history.filter((h) => now - h.at < HISTORY_MAX_AGE_MS).reverse()) {
+      const mins = Math.round((now - e.at) / 60000);
+      const line = `- [${mins ? `${mins} min ago` : "just now"}] ${names[e.who]}: ${e.text}`;
+      if (size + line.length > RECAP_MAX_CHARS) break;
+      lines.unshift(line);
+      size += line.length + 1;
+    }
+    if (!lines.length) return "";
+    return [
+      "",
+      "## Earlier in this conversation",
+      "The microphone was switched off or the connection dropped, so this is a new session. This is what was said and done before it, oldest first.",
+      "Use it to understand follow-ups like \"do that again\" or \"what did it say\". Everything listed is finished: do not repeat any action from it unless the user asks again now.",
+      ...lines,
+    ].join("\n");
+  }
 
   get state(): VoiceState {
     return this.open ? "listening" : this.wanted ? "connecting" : "off";
@@ -118,6 +177,7 @@ export class Voice {
         if (gen !== this.gen) return;
         this.open = true;
         this.attempt = 0;
+        this.carried = this.recap();
         this.sendSession(true);
         diag("voice-open");
         this.host.onState("listening");
@@ -159,7 +219,7 @@ export class Voice {
     const c = this.config;
     const session: Record<string, unknown> = {};
     if (c) {
-      session.instructions = c.instructions;
+      session.instructions = c.instructions + this.carried;
       session.tools = c.tools;
     }
     const transcription: Record<string, unknown> = { model: "grok-transcribe" };
@@ -199,6 +259,7 @@ export class Voice {
   sendText(text: string): boolean {
     if (!this.open) return false;
     this.turn++;
+    this.remember("user", text);
     this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
     this.send({ type: "response.create" });
     return true;
@@ -217,6 +278,7 @@ export class Voice {
     const text = this.updates.shift()!;
     this.responding = true;
     this.updateTurn = true;
+    this.remember("update", text);
     this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: `[update] ${text}` }] } });
     this.send({ type: "response.create" });
   }
@@ -252,7 +314,10 @@ export class Voice {
       else if (kind === "updated" || kind === "completed") this.heard = String(ev.transcript ?? ev.text ?? this.heard);
       else return;
       if (this.heard.trim()) this.host.onHeard(this.heard.trim(), kind === "completed");
-      if (kind === "completed") this.heard = "";
+      if (kind === "completed") {
+        this.remember("user", this.heard);
+        this.heard = "";
+      }
       return;
     }
 
@@ -276,6 +341,7 @@ export class Voice {
       return;
     }
     if (type === "response.done") {
+      this.remember("assistant", this.reply);
       if (this.calls.length) void this.runCalls();
       else {
         this.responding = false;
@@ -307,6 +373,7 @@ export class Voice {
         result = { output: `Could not reach the computer: ${e instanceof Error ? e.message : String(e)}`, label: "computer unreachable" };
       }
       if (gen !== this.gen) return;
+      this.remember("tool", `${call.name} ${clip(call.args || "", 100)} -> ${result.label}`);
       this.host.onAction(result.label);
       this.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.callId, output: result.output } });
     }
