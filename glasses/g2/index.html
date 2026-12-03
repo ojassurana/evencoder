@@ -47,10 +47,11 @@
   #note:empty { display: none; }
 
   /* tabs */
-  .tabs { display: flex; gap: 6px; margin: 16px 0 14px; padding: 4px; background: var(--panel); border-radius: 12px; }
-  .tabs button { flex: 1; border: 0; background: transparent; padding: 9px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .tabs { display: flex; gap: 2px; margin: 16px 0 14px; padding: 4px; background: var(--panel); border-radius: 12px; }
+  .tabs button { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; padding: 9px 2px; border-radius: 9px; font-size: 13px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+  @media (max-width: 360px) { .tabs .count { display: none; } }
   .tabs button[aria-selected="true"] { background: var(--panel2); color: var(--text); }
-  .count { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 10px; background: var(--line); font-size: 12px; }
+  .count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 3px; border-radius: 10px; background: var(--line); font-size: 11.5px; }
 
   /* artifact list */
   #list { display: grid; gap: 10px; }
@@ -106,8 +107,8 @@
   .card small { display: block; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card .meta { display: flex; gap: 8px; margin-top: 3px; font-size: 12px; color: var(--muted); }
   .pill { padding: 1px 7px; border-radius: 999px; background: var(--panel2); text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; font-weight: 700; }
-  #empty { padding: 28px 18px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r); }
-  #empty b { display: block; color: var(--text); margin-bottom: 6px; }
+  #empty, .empty { padding: 28px 18px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r); }
+  #empty b, .empty b { display: block; color: var(--text); margin-bottom: 6px; }
 
   /* viewer */
   #viewer { position: fixed; inset: 0; z-index: 10; background: var(--bg); display: flex; flex-direction: column; }
@@ -170,6 +171,43 @@
   .dev .acts button { border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; padding: 7px 10px; font-size: 13px; }
   .dev .acts button.use { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
   .badge { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); }
+  /* activity */
+  .count.live { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  #activity { display: grid; gap: 8px; }
+  .act {
+    display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: var(--r); background: var(--panel);
+  }
+  .act[role="button"] { cursor: pointer; }
+  .act .ai { width: 34px; height: 34px; border-radius: 10px; background: var(--panel2); display: grid; place-items: center; color: var(--muted); }
+  .act .ai svg { width: 18px; height: 18px; }
+  .act .ab { min-width: 0; }
+  .act .at { font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .act.open .at { white-space: normal; overflow-wrap: anywhere; }
+  .act .at.mono { font: 600 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .act .ad, .act .am { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .act .ad { color: var(--text); opacity: .75; }
+  .act .ast {
+    padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    background: var(--panel2); color: var(--muted); white-space: nowrap;
+  }
+  .act.s-ok .ast { color: var(--accent); }
+  .act.s-failed .ast, .act.s-lost .ast { color: var(--bad); }
+  .act.s-held .ast { background: var(--warn); color: #1d1300; }
+  .act.s-asked .ast { color: var(--warn); }
+  .act.s-running { border-color: rgba(61, 220, 132, .45); }
+  .act.s-running .ast { background: var(--accent); color: var(--accent-ink); animation: pulse 1.6s ease-in-out infinite; }
+  .act.s-running .ai { color: var(--accent); }
+  @keyframes pulse { 50% { opacity: .55; } }
+  @media (prefers-reduced-motion: reduce) { .act.s-running .ast { animation: none; } }
+  .abody { grid-column: 1 / -1; display: grid; gap: 8px; }
+  .abody pre {
+    margin: 0; max-height: 46vh; overflow: auto; padding: 10px 12px; border-radius: 10px; background: #050605; border: 1px solid var(--line);
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text;
+  }
+  .abtns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .abtns button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); font-size: 13.5px; font-weight: 600; }
+  .abtns button.stop { background: var(--bad); color: #1a0402; border-color: transparent; }
   pre.cmd { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 </style>
 </head>
@@ -185,6 +223,7 @@
 
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="artifacts" aria-selected="true">On phone <span class="count" id="count">0</span></button>
+    <button role="tab" data-tab="activity" aria-selected="false">Activity <span class="count" id="acount">0</span></button>
     <button role="tab" data-tab="devices" aria-selected="false">Devices <span class="count" id="dcount">0</span></button>
     <button role="tab" data-tab="glasses" aria-selected="false">Glasses</button>
   </nav>
@@ -201,6 +240,11 @@
     <div class="chips" id="chips" role="toolbar" aria-label="Projects"></div>
     <div id="list"></div>
     <div id="empty"><b>Nothing here yet</b>When an agent makes an image, page, PDF or video, it shows up here.<br>Or say "show me that on my phone".</div>
+  </section>
+
+  <section id="tab-activity" hidden>
+    <div id="activity" aria-live="polite"></div>
+    <div id="act-empty" class="empty"><b>Nothing run yet</b>Every command and action the voice runs shows up here, with its output.<br>Try "what's the git status of evencoder".</div>
   </section>
 
   <section id="tab-devices" hidden>
@@ -225,7 +269,7 @@
       <input id="text" type="text" autocomplete="off" autocapitalize="off" placeholder="how's the claude one doing?" aria-label="Instruction">
       <button type="submit">Send</button>
     </form>
-    <p class="hint">Tap the glasses: mic on/off. Double-tap: leave. <span id="mode"></span></p>
+    <p class="hint">Tap the glasses: mic on/off. Double-tap: leave. <span id="mode"></span> &middot; <span id="version"></span></p>
   </section>
 </div>
 

@@ -18,8 +18,10 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { cleanLines, fitLine, wrapLines } from './server/text.mjs';
 import { agentTurns, formatTurns, brief, searchTurns, replyText } from './server/agentlog.mjs';
+import { Projects, norm } from './server/projects.mjs';
+import { Jobs, loadUserPath, tail as jobTail, took } from './server/jobs.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOME_DIR = process.env.EVENCODER_HOME || join(os.homedir(), '.evencoder');
 const CONFIG_FILE = join(HOME_DIR, 'config.json');
@@ -114,16 +116,17 @@ function show(id, { keepPeek = false } = {}) {
 }
 
 // The user's own descriptions of terminals ("the payments refactor"), kept across restarts.
-const NOTES_FILE = resolve(HERE, 'logs', 'notes.json');
+// Kept in ~/.evencoder/state: created on demand, and an update (which replaces the app folder) keeps it.
+const NOTES_FILE = join(LOG_DIR, 'notes.json');
 let notes = {};
 try { notes = JSON.parse(readFileSync(NOTES_FILE, 'utf8')); } catch { /* none yet */ }
 const noteKey = (t) => `${t.project}#${t.windowIndex}`;
 // Names the user gave single terminals ("call this one payments"), kept across restarts.
-const NAMES_FILE = resolve(HERE, 'logs', 'names.json');
+const NAMES_FILE = join(LOG_DIR, 'names.json');
 let names = {};
 try { names = JSON.parse(readFileSync(NAMES_FILE, 'utf8')); } catch { /* none yet */ }
 // Terminals minimised out of the toolbar (still running, still reachable by voice).
-const HIDDEN_FILE = resolve(HERE, 'logs', 'minimised.json');
+const HIDDEN_FILE = join(LOG_DIR, 'minimised.json');
 let hidden = new Set();
 try { hidden = new Set(JSON.parse(readFileSync(HIDDEN_FILE, 'utf8'))); } catch { /* none yet */ }
 const isHidden = (t) => hidden.has(noteKey(t));
@@ -226,6 +229,34 @@ function termEnv() {
     ZDOTDIR: resolve(HERE, 'zdot'), // zsh shim: your own dotfiles, then bin/ first on PATH
   };
   return Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+}
+
+// ---- projects and background jobs
+
+const projects = new Projects();
+
+/** Background jobs (run_background): mirrored to the phone's Activity list, reported when they end. */
+const jobs = new Jobs({
+  pathPrefix: resolve(HERE, 'bin'), // `open <url>` from a job goes to the phone too
+  env: { EVENCODER_OPEN: `http://127.0.0.1:${OPT.port}/local/open`, EVENCODER_OPEN_TOKEN: SECRETS.LOCAL_OPEN_TOKEN, BROWSER: join(resolve(HERE, 'bin'), 'open') },
+  onChange: (j) => { sendHub({ type: 'activity', item: jobItem(j) }); if (j.status !== 'running' || j.n === jobs.seq) rosterDirty(); },
+  onEnd: (j) => reportJob(j),
+});
+function jobItem(j) {
+  return {
+    key: j.key, kind: 'job', n: j.n, title: `$ ${j.command}`, detail: tilde(j.cwd), status: j.status,
+    startedAt: j.startedAt, endedAt: j.endedAt, exit: j.exit, tail: j.out.slice(-3000),
+  };
+}
+/** A job that outlived its run_background call: tell the voice how it ended. */
+function reportJob(j) {
+  log(`job #${j.n} ${j.status} (exit ${j.exit ?? j.signal ?? '-'}, ${took(j)}): ${j.command.slice(0, 80)}`);
+  if (!j.report) return;
+  const { text } = jobTail(j, 30, 2500);
+  broadcast({
+    type: 'agent_event', terminal: 0, title: `job #${j.n} ${j.status === 'ok' ? 'done' : j.status}`,
+    text: `Background job #${j.n} ${j.status === 'ok' ? 'finished' : j.status === 'stopped' ? 'was stopped' : 'failed'} (exit ${j.exit ?? j.signal ?? '-'}, after ${took(j)}): \`${j.command}\` in ${tilde(j.cwd)}. Its output (the end):\n${text || '(no output)'}`,
+  });
 }
 
 /** Project an artifact belongs to: the git repo it sits in, else the terminal's project. */
@@ -380,7 +411,7 @@ async function pumpAbout() {
 // its widths are the inner text widths of the containers in g2/src/display.ts.
 const ROWS = OPT.rows;
 // Toolbar collapsed by voice: the terminal gets the full width, so more columns.
-const UI_FILE = resolve(HERE, 'logs', 'ui.json');
+const UI_FILE = join(LOG_DIR, 'ui.json');
 let ui = { collapsed: false };
 try { ui = { ...ui, ...JSON.parse(readFileSync(UI_FILE, 'utf8')) }; } catch { /* defaults */ }
 const COLS_FULL = Math.floor((576 - 4) / 7); // 81 at 7px cells
@@ -540,7 +571,18 @@ function rosterMessage() {
       if (w && w.length <= 50 && /[a-z]/i.test(w)) terms.add(w);
     }
   }
-  return { type: 'roster', roster: roster(), keyterms: [...terms].slice(0, 80) };
+  const recent = projects.recent(15);
+  for (const p of recent) if (p.name.length <= 50) terms.add(p.name);
+  return {
+    type: 'roster', roster: roster(), keyterms: [...terms].slice(0, 80),
+    projects: recent.map((p) => ({ name: p.name, path: tilde(p.path), used: usedWhen(p.at) })),
+    jobs: jobs.running().map((j) => ({ n: j.n, command: j.command.slice(0, 80), folder: tilde(j.cwd) })),
+  };
+}
+/** Coarse on purpose: the list is resent whenever it changes. */
+function usedWhen(at) {
+  const age = Date.now() - at;
+  return age < 86400000 ? 'today' : age < 7 * 86400000 ? 'this week' : age < 31 * 86400000 ? 'this month' : 'older';
 }
 function rosterDirty() {
   if (rosterTimer) return;
@@ -607,14 +649,41 @@ const KEYS = {
   'page-up': 'PPage', 'page-down': 'NPage',
 };
 
+/**
+ * A terminal by number ("3"), or by name: the name the user gave it, its project, its note.
+ * Numbers shift when terminals close, so names are the safer way to refer to one.
+ */
 function pick(n) {
   if (n === undefined || n === null || n === '') return terminals.find((t) => t.id === currentId) ?? null;
-  return terminals.find((t) => t.n === Number(n)) ?? null;
+  const s = String(n).trim().replace(/^(terminal|term|number|no\.?)\s*/i, '');
+  if (/^#?\d+$/.test(s)) return terminals.find((t) => t.n === Number(s.replace('#', ''))) ?? null;
+  const q = norm(s);
+  if (!q) return null;
+  const score = (t) => {
+    const name = norm(shortName(t));
+    const base = norm(displayName(t));
+    const proj = norm(t.project);
+    const note = norm(notes[noteKey(t)] || '');
+    if (name === q || base === q) return 5;
+    if (proj === q) return 4;
+    if ((base.length > 2 && (base.includes(q) || q.includes(base))) || (q.length > 2 && name.includes(q))) return 3;
+    if (q.length > 3 && note.includes(q)) return 2;
+    if (q.length > 3 && norm(stateOf(t.id).about).includes(q)) return 1;
+    return 0;
+  };
+  const ranked = terminals.map((t) => ({ t, s: score(t) })).filter((x) => x.s).sort((a, b) => b.s - a.s);
+  if (!ranked.length || (ranked[1] && ranked[1].s === ranked[0].s)) return null;
+  return ranked[0].t;
 }
-const missing = (n) => ({
-  output: n ? `There is no terminal ${n}. Terminals are numbered 1 to ${terminals.length}.` : 'There are no terminals. Add one with add_terminal.',
-  label: 'no such terminal',
-});
+const missing = (n) => {
+  if (!terminals.length) return { output: 'There are no terminals. Start one with start_task or add_terminal.', label: 'no terminals' };
+  const list = terminals.map((t) => `${t.n} ${shortName(t)}${notes[noteKey(t)] ? ` (${notes[noteKey(t)]})` : ''}`).join('; ');
+  const asName = n !== undefined && n !== null && n !== '' && !/^#?\d+$/.test(String(n).trim());
+  return {
+    output: asName ? `No single terminal matches "${n}". Terminals: ${list}. Use the number, or ask which.` : `There is no terminal ${n}. Terminals: ${list}.`,
+    label: asName ? `which one is "${String(n).slice(0, 20)}"?` : 'no such terminal',
+  };
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const describe = (t) => `terminal ${t.n} (${stateOf(t.id).agent} in ${shortName(t)})`;
 
@@ -853,6 +922,113 @@ function dangerCheck(cmd, confirmed) {
   };
 }
 
+/** The top of the git repository a folder is in, or ''. */
+async function gitTop(dir) {
+  if (!dir) return '';
+  const r = await run('git', ['-C', dir, 'rev-parse', '--show-toplevel']);
+  const top = r.ok ? r.out.trim() : '';
+  return top && top !== home ? top : '';
+}
+
+/** A spoken project name -> { dir } (found), { ask } (several fit: ask the user), or {} (none). */
+async function projectDir(name) {
+  const raw = String(name ?? '').trim();
+  if (!raw) return {};
+  if (raw.startsWith('/') || raw.startsWith('~')) return { dir: await resolveDir(raw) };
+  await projects.refresh({ extra: terminals.map((t) => t.cwd) });
+  const r = projects.resolve(raw);
+  if (r.pick) return { dir: r.pick.path };
+  if (r.candidates.length) {
+    return {
+      ask: {
+        output: `Which project did the user mean by "${raw}"? It could be: ${r.candidates.map((c, i) => `${i + 1}. ${c.name} in ${tilde(dirname(c.path))} (used ${usedWhen(c.at)})`).join('; ')}. Ask in one short question, then call again with folder set to the chosen path (${r.candidates.map((c) => tilde(c.path)).join(' or ')}).`,
+        label: `which ${raw.slice(0, 20)}?`,
+      },
+    };
+  }
+  // Not a known project: any folder with that name.
+  return { dir: await resolveDir(raw) };
+}
+
+/** "add a login page to the api" -> "login-page-api": a short name for the toolbar. */
+const FILLER = new Set('please can could would you me my our we us the a an to for of in on at with and also just some this that it its be is are then so can\'t please, now new'.split(/\s+/));
+function slug(text) {
+  const words = String(text).toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter((w) => w && !FILLER.has(w));
+  const lead = /^(add|make|build|create|write|fix|update|change|implement|refactor|investigate|check|find|look|debug|set|setup|run|test|remove|delete|improve|rename|move|clean|review)$/;
+  const core = words.length > 3 && lead.test(words[0]) ? words.slice(1) : words;
+  let out = '';
+  for (const w of core) {
+    const next = out ? `${out}-${w}` : w;
+    if (next.length > 20) break;
+    out = next;
+  }
+  return out || 'task';
+}
+
+/** A folder for a new project, next to the most recently used one (or ~/Desktop). */
+async function newProject(name) {
+  const clean = String(name).trim().replace(/[^\w .-]+/g, '').replace(/\s+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  if (!clean) return { error: { output: 'Say a name for the new project.', label: 'project name?' } };
+  await projects.refresh();
+  const parent = CONFIG.projectsRoot || (projects.recent(1)[0] ? dirname(projects.recent(1)[0].path) : join(home, 'Desktop'));
+  const dir = join(parent, clean);
+  const exists = await isDir(dir);
+  if (!exists) {
+    await mkdir(dir, { recursive: true });
+    await run('git', ['-C', dir, 'init', '-q']);
+    void projects.refresh({ force: true }).then(rosterDirty);
+  }
+  return { dir, made: !exists };
+}
+
+/** A git worktree next to the repo, on a new branch, for an agent that must not touch the main checkout. */
+async function worktree(repo, name) {
+  const branch = `ec/${name}-${Date.now().toString(36).slice(-4)}`;
+  const dir = join(dirname(repo), `${basename(repo)}-${branch.slice(3).replace(/\//g, '-')}`);
+  const r = await run('git', ['-C', repo, 'worktree', 'add', '-b', branch, dir], { timeout: 30000 });
+  if (!r.ok) return { error: { output: `Could not make a git worktree: ${r.err.trim().slice(0, 300)}`, label: 'worktree failed' } };
+  return { dir, branch };
+}
+
+/** Opens a tmux window running an agent or a shell. Returns { t, name } or { error }. */
+async function spawnTerminal({ kind: k, cwd, session, first, label, note, focus = true }) {
+  const name = String(session || (cwd === home ? k : basename(cwd))).replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'term';
+  const size = OPT.resize ? ['-x', String(COLS), '-y', String(ROWS)] : [];
+  const exists = (await tmux('has-session', '-t', `=${name}`)).ok;
+  const r = exists
+    ? await tmux('new-window', '-d', '-P', '-F', '#{window_id} #{pane_id}', ...termEnv(), '-t', `=${name}:`, '-c', cwd)
+    : await tmux('new-session', '-d', '-P', '-F', '#{window_id} #{pane_id}', ...termEnv(), '-s', name, '-c', cwd, ...size);
+  if (!r.ok) return { error: { output: `tmux could not create it: ${r.err.trim()}`, label: 'could not add' } };
+  const [id, pane] = r.out.trim().split(' ');
+  await sleep(350); // let the shell print its prompt
+  if (k === 'shell') {
+    // A deleting first command goes through run_command's yes check instead.
+    if (first && !destructive(String(first))) await typeInto(pane, String(first));
+  } else {
+    await typeInto(pane, AGENT_COMMANDS[k] || k);
+    stateOf(id).agent = k;
+    // Claude starts fully trusted: its start-up questions (trust this folder, accept
+    // bypass-permissions mode) are answered yes here, then the first message goes in.
+    void (k === 'claude' ? acceptStartup(pane) : Promise.resolve()).then(() => { if (first) return deliverWhenReady(id, pane, String(first)); });
+  }
+  if (focus || !currentId) show(id);
+  await poll();
+  const t = terminals.find((x) => x.id === id);
+  if (t) {
+    // A window number can be reused: never inherit an old terminal's name or note.
+    const key = noteKey(t);
+    delete names[key];
+    delete notes[key];
+    hidden.delete(key);
+    if (label) names[key] = String(label).slice(0, 20);
+    if (note) notes[key] = String(note).slice(0, 140);
+    await saveNotes();
+    rosterDirty();
+    if (first) watch(t, k === 'shell' ? 'command' : 'agent', String(first));
+  }
+  return { t, name };
+}
+
 const tools = {
   async check_status({ terminal, lines, turns: count }) {
     const line = (t) => {
@@ -996,43 +1172,154 @@ const tools = {
   },
 
   async add_terminal({ kind, project, folder, first_message }) {
-    const k = String(kind ?? '').toLowerCase();
-    if (!['claude', 'pi', 'shell'].includes(k)) return { output: 'kind must be claude, pi or shell. Ask the user which.', label: 'Claude, Pi or shell?' };
+    const k = String(kind || 'claude').toLowerCase();
+    if (!['claude', 'pi', 'shell'].includes(k)) return { output: 'kind must be claude, pi or shell.', label: 'Claude, Pi or shell?' };
     let cwd = OPT.cwd; // home unless a folder or project is named
     if (folder) {
       const found = await resolveDir(folder);
       if (!found) return { output: `No folder matching "${folder}" on the computer. Ask the user where.`, label: 'folder not found' };
       cwd = found;
     } else if (project) {
-      // A project name only picks a folder when one is called exactly that.
-      cwd = (await resolveDir(project, { exact: true })) || cwd;
+      const where = await projectDir(project);
+      if (where.ask) return where.ask;
+      cwd = where.dir || cwd;
     }
-    const name = String(project || (cwd === home ? k : basename(cwd))).replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'term';
-    const size = OPT.resize ? ['-x', String(COLS), '-y', String(ROWS)] : [];
-    const exists = (await tmux('has-session', '-t', `=${name}`)).ok;
-    const r = exists
-      ? await tmux('new-window', '-d', '-P', '-F', '#{window_id} #{pane_id}', ...termEnv(), '-t', `=${name}:`, '-c', cwd)
-      : await tmux('new-session', '-d', '-P', '-F', '#{window_id} #{pane_id}', ...termEnv(), '-s', name, '-c', cwd, ...size);
-    if (!r.ok) return { output: `tmux could not create it: ${r.err.trim()}`, label: 'could not add' };
-    const [id, pane] = r.out.trim().split(' ');
-    await sleep(350); // let the shell print its prompt
-    if (k === 'shell') {
-      // A deleting first command goes through run_command's yes check instead.
-      if (first_message && !destructive(String(first_message))) await typeInto(pane, String(first_message));
-    } else {
-      await typeInto(pane, AGENT_COMMANDS[k] || k);
-      stateOf(id).agent = k;
-      // Claude starts fully trusted: its start-up questions (trust this folder, accept
-      // bypass-permissions mode) are answered yes here, then the first message goes in.
-      void (k === 'claude' ? acceptStartup(pane) : Promise.resolve()).then(() => { if (first_message) return deliverWhenReady(id, pane, String(first_message)); });
-    }
-    show(id);
-    await poll();
-    const t = terminals.find((x) => x.id === id);
-    if (t && first_message) watch(t, k === 'shell' ? 'command' : 'agent', String(first_message));
+    const r = await spawnTerminal({ kind: k, cwd, session: project, first: first_message });
+    if (r.error) return r.error;
+    const { t, name } = r;
     return {
       output: `Added terminal ${t?.n ?? '?'}: ${k === 'shell' ? 'a shell' : AGENT_NAMES[k]} in ${name} (${tilde(cwd)}), now on screen.${first_message && k !== 'shell' ? ' The first message goes in once it has started; you will hear when it is done.' : ''}`,
       label: `added ${k} ${t?.n ?? ''} ${name}`,
+    };
+  },
+
+  async start_task({ task, project, folder, agent, new_project, terminal, isolate, show: focus }) {
+    const body = String(task ?? '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!body) return { output: 'Say what the task is.', label: 'what task?' };
+    // Named an existing terminal: that is a follow-up for it, not a new task.
+    if (terminal !== undefined && terminal !== null && terminal !== '') return tools.message_agent({ message: body, terminal });
+    const k = String(agent || 'claude').toLowerCase() === 'pi' ? 'pi' : 'claude';
+
+    let cwd = null;
+    let made = '';
+    if (folder) {
+      cwd = await resolveDir(folder);
+      if (!cwd) return { output: `No folder "${folder}" on this computer. Ask the user where.`, label: 'folder not found' };
+    } else if (new_project) {
+      const r = await newProject(typeof new_project === 'string' && new_project.trim() ? new_project : project || slug(body));
+      if (r.error) return r.error;
+      cwd = r.dir;
+      made = r.made ? ` Created the new project folder ${tilde(cwd)}.` : '';
+    } else if (project) {
+      const where = await projectDir(project);
+      if (where.ask) return where.ask;
+      if (!where.dir) {
+        await projects.refresh();
+        const recent = projects.recent(8).map((p) => p.name).join(', ');
+        return {
+          output: `No project called "${project}" on this computer. Recent projects: ${recent || '(none found)'}. Ask the user which one, or whether to start a new project with that name (new_project=true).`,
+          label: `no project "${String(project).slice(0, 24)}"`,
+        };
+      }
+      cwd = where.dir;
+    } else {
+      // Not named: the project of the terminal on screen, when it is in one.
+      const cur = pick();
+      const root = cur?.cwd && cur.cwd !== home ? await gitTop(cur.cwd) : '';
+      if (root || (cur?.cwd && cur.cwd !== home)) cwd = root || cur.cwd;
+      else {
+        await projects.refresh();
+        const recent = projects.recent(6).map((p) => p.name).join(', ');
+        return { output: `Which project is this task for? Recent projects: ${recent || '(none found)'}. Ask the user in one short question, then call start_task again with project (or new_project=true for a new one).`, label: 'which project?' };
+      }
+    }
+
+    // Two agents editing one checkout can trip over each other: give this one its own worktree.
+    const repo = await gitTop(cwd);
+    let tree = '';
+    if (isolate && repo) {
+      const r = await worktree(repo, slug(body));
+      if (r.error) return r.error;
+      cwd = r.dir;
+      tree = ` It works in its own git worktree ${tilde(cwd)} on branch ${r.branch}.`;
+    }
+    const busy = !isolate && repo
+      ? terminals.filter((t) => kindOf(t) !== 'shell' && stateOf(t.id).status === 'working' && t.cwd && (t.cwd === repo || t.cwd.startsWith(repo + '/')))
+      : [];
+
+    // A fresh agent already sitting in that folder (asked nothing yet) takes the task instead.
+    const idle = terminals.find((t) => kindOf(t) === k && t.cwd === cwd && stateOf(t.id).status === 'idle' && !stateOf(t.id).asked && !stateOf(t.id).said && !watches.has(t.id));
+    const label = slug(body);
+    if (idle) {
+      names[noteKey(idle)] = label;
+      notes[noteKey(idle)] = body.slice(0, 140);
+      await saveNotes();
+      const sent = await tools.message_agent({ message: body, terminal: idle.n });
+      if (focus !== false) { show(idle.id); await refreshCurrent(); }
+      rosterDirty();
+      return { output: `Gave the task to the idle ${AGENT_NAMES[k]} already open in terminal ${idle.n} (${tilde(cwd)}). ${sent.output}`, label: `task > ${idle.n} ${label}` };
+    }
+
+    const r = await spawnTerminal({ kind: k, cwd, first: body, label, note: body.slice(0, 140), focus: focus !== false });
+    if (r.error) return r.error;
+    const clash = busy.length ? ` Note: ${busy.map((t) => `terminal ${t.n} (${shortName(t)})`).join(', ')} is also working in this repo; if their edits could clash, offer to restart this one with isolate=true.` : '';
+    return {
+      output: `Started ${AGENT_NAMES[k]} in terminal ${r.t?.n ?? '?'} named "${label}" in ${tilde(cwd)} with the task.${made}${tree} It starts in a few seconds and works on its own; you will hear when it finishes or asks something.${clash}`,
+      label: `started ${k} ${r.t?.n ?? ''}: ${label}`,
+    };
+  },
+
+  async run_background({ command, project, folder, wait_seconds, confirmed }) {
+    const cmd = String(command ?? '').replace(/\r?\n/g, ' ').trim();
+    if (!cmd) return { output: 'Empty command.', label: 'nothing to run' };
+    const held = dangerCheck(cmd, confirmed);
+    if (held) return held;
+    let cwd;
+    if (folder) {
+      cwd = await resolveDir(folder);
+      if (!cwd) return { output: `No folder "${folder}" on this computer.`, label: 'folder not found' };
+    } else if (project) {
+      const where = await projectDir(project);
+      if (where.ask) return where.ask;
+      cwd = where.dir || (await resolveDir(project));
+      if (!cwd) return { output: `No project or folder called "${project}".`, label: `no "${String(project).slice(0, 24)}"` };
+    } else {
+      cwd = pick()?.cwd || OPT.cwd; // where the terminal on screen is
+    }
+    await loadUserPath();
+    const job = jobs.start({ command: cmd, cwd });
+    await jobs.wait(job, Math.max(1, Math.min(60, Number(wait_seconds) || 10)) * 1000);
+    const { text, more } = jobTail(job, 60, 5000);
+    if (job.status === 'running') {
+      job.report = true;
+      return {
+        output: `Still running in the background as job #${job.n} (${took(job)} so far) in ${tilde(cwd)}: \`${cmd}\`.\nOutput so far:\n${text || '(none yet)'}\nIt keeps running with no time limit and the user can watch it on the phone (Activity). You will get an update when it ends; background_job reads or stops it.`,
+        label: `$ ${cmd}  (running, #${job.n})`,
+      };
+    }
+    return {
+      output: `${job.status === 'ok' ? 'Finished' : 'Failed'} (exit ${job.exit ?? job.signal ?? '?'}, ${took(job)}) in ${tilde(cwd)}: \`${cmd}\`\nOutput${more ? ' (the end of it)' : ''}:\n${text || '(no output)'}`,
+      label: `$ ${cmd}  ${job.status === 'ok' ? 'done' : `exit ${job.exit ?? '?'}`}`,
+    };
+  },
+
+  async background_job({ job, action, lines }) {
+    const a = String(action || 'read').toLowerCase();
+    const all = jobs.list();
+    const listing = () => all.slice(0, 10).map((j) => `#${j.n} ${j.status}${j.status === 'running' ? ` for ${took(j)}` : ` (exit ${j.exit ?? '-'}, took ${took(j)})`}: ${j.command.slice(0, 80)} [${tilde(j.cwd)}]`).join('\n');
+    if (a === 'list' || (!all.length && !job)) return { output: all.length ? `Background jobs, newest first:\n${listing()}` : 'No background jobs have run since the agent started.', label: `${jobs.running().length} running` };
+    const j = jobs.get(job);
+    if (!j) return { output: `No job ${job}. Jobs:\n${listing()}`, label: 'no such job' };
+    if (a === 'stop') {
+      const ok = jobs.stop(j);
+      j.report = false;
+      return { output: ok ? `Stopped job #${j.n}: ${j.command}` : `Job #${j.n} is not running (${j.status}).`, label: ok ? `stopped #${j.n}` : `#${j.n} already ${j.status}` };
+    }
+    const n = Math.max(10, Math.min(200, Number(lines) || 60));
+    const { text, more } = jobTail(j, n, 8000);
+    return {
+      output: `Job #${j.n} ${j.status}${j.status === 'running' ? ` for ${took(j)}` : ` (exit ${j.exit ?? j.signal ?? '-'}, took ${took(j)})`}: \`${j.command}\` in ${tilde(j.cwd)}\nOutput${more ? ` (last ${n} lines)` : ''}:\n${text || '(no output)'}`,
+      label: `read job #${j.n}`,
     };
   },
 
@@ -1040,9 +1327,14 @@ const tools = {
     const t = pick(terminal);
     if (!t) return missing(terminal);
     const what = describe(t);
+    const key = noteKey(t);
     const r = await tmux('kill-window', '-t', t.id);
     if (!r.ok) return { output: `tmux refused: ${r.err.trim()}`, label: 'could not remove' };
     watches.delete(t.id);
+    delete names[key];
+    delete notes[key];
+    hidden.delete(key);
+    await saveNotes();
     await poll();
     return { output: `Deleted ${what}. ${terminals.length} left.`, label: `deleted ${shortName(t)}` };
   },
@@ -1563,6 +1855,9 @@ function connect() {
     alive = Date.now();
     log(`connected to ${SERVER}`);
     sendHub({ type: 'hello', host: os.hostname().replace(/\.local$/, ''), os: `${os.platform()} ${os.arch()}`, version: VERSION });
+    // Jobs still running here; the Activity list marks any others from this computer as lost.
+    sendHub({ type: 'jobs_alive', keys: jobs.running().map((j) => j.key), prefix: jobs.prefix });
+    for (const j of jobs.list().slice(0, 10)) sendHub({ type: 'activity', item: jobItem(j) });
     lastRoster = '';
     rosterDirty();
   });
@@ -1575,7 +1870,7 @@ function connect() {
       toolTurn = Number(msg.turn) || 0;
       const result = await runTool(msg.name, msg.args);
       log(`tool ${msg.name} ${JSON.stringify(msg.args ?? {}).slice(0, 120)} -> ${result.label} (${Date.now() - t0} ms)`);
-      sendHub({ type: 'tool_result', id: msg.id, cid: msg.cid, ...result });
+      sendHub({ type: 'tool_result', id: msg.id, cid: msg.cid, name: msg.name, args: msg.args ?? {}, ...result });
     } else if (msg.type === 'active') {
       const was = isActive;
       isActive = !!msg.active;
@@ -1586,6 +1881,11 @@ function connect() {
       lastRoster = '';
       pushScreen(true);
       rosterDirty();
+    } else if (msg.type === 'job') {
+      // From the phone's Activity list: full output, or stop.
+      const j = jobs.get(msg.key);
+      if (msg.action === 'stop' && j) { jobs.stop(j); j.report = false; }
+      if (msg.action === 'output') sendHub({ type: 'job_output', cid: msg.cid, key: msg.key, output: j ? j.out : '', status: j?.status ?? 'gone' });
     } else if (msg.type === 'artifact_added') {
       const done = pendingAdds.get(msg.rid);
       if (done) { pendingAdds.delete(msg.rid); done(msg.n); }
@@ -1667,6 +1967,7 @@ function shutdown() {
   shuttingDown = true;
   stopping = true;
   for (const { proc } of tunnels.values()) { try { proc.kill('SIGTERM'); } catch { /* gone */ } }
+  jobs.stopAll();
   try { hub?.close(1000, 'agent stopping'); } catch { /* gone */ }
   server.close();
   setTimeout(() => process.exit(0), 300);
@@ -1701,6 +2002,9 @@ async function main() {
     server.listen(OPT.port, '127.0.0.1', res);
   });
   log(`EvenCoder agent ${VERSION} for "${CONFIG.name}" -> ${SERVER}`);
+  void loadUserPath();
+  void projects.refresh({ force: true }).then(() => { log(`${projects.list.length} projects found`); rosterDirty(); });
+  setInterval(() => void projects.refresh({ extra: terminals.map((t) => t.cwd) }).then(rosterDirty), 5 * 60 * 1000);
   await poll();
   setInterval(poll, 700);
   connect();

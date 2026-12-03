@@ -42,6 +42,8 @@ export interface FrameInput {
   message: string;
   /** An answer from the voice model, shown as a card over the terminal. */
   card?: string;
+  /** What the user asked, shown faintly above the answer on the card. */
+  cardAsk?: string;
   /** Toolbar collapsed: the terminal takes the full width. */
   collapsed?: boolean;
   /** Collapsed: "2/5" style position shown in the header instead of the toolbar. */
@@ -282,14 +284,17 @@ function drawGrid(c: CanvasRenderingContext2D, grid: Grid): void {
 
 /** A spoken answer has nowhere to be heard, so it is shown: a card at the top of the terminal,
  *  clear of the bottom where agents and shells take input. */
-function drawCard(c: CanvasRenderingContext2D, text: string): void {
+function drawCard(c: CanvasRenderingContext2D, text: string, ask = ""): void {
   const x = TERM_X + 4;
   const w = FRAME_W - x - 3;
   const pad = 9;
   const lineH = 19;
-  c.font = `600 15px ${SANS}`;
+  const askH = ask ? 20 : 0;
   c.textAlign = "left";
   c.textBaseline = "middle";
+  c.font = `400 13px ${SANS}`;
+  const askLine = ask ? clip(c, `You: ${ask}`, w - 2 * pad) : "";
+  c.font = `600 15px ${SANS}`;
   const lines: string[] = [];
   let cur = "";
   for (const word of text.split(/\s+/)) {
@@ -301,12 +306,12 @@ function drawCard(c: CanvasRenderingContext2D, text: string): void {
     }
   }
   if (cur) lines.push(cur);
-  const max = 8;
+  const max = ask ? 7 : 8;
   if (lines.length > max) {
     lines.length = max;
     lines[max - 1] = clip(c, lines[max - 1] + " ...", w - 2 * pad);
   }
-  const h = lines.length * lineH + 2 * pad;
+  const h = askH + lines.length * lineH + 2 * pad;
   const y = TERM_Y + 2;
   c.fillStyle = "#000";
   c.fillRect(x - 4, y - 5, w + 8, h + 8); // quiet zone so the terminal behind does not touch it
@@ -315,8 +320,17 @@ function drawCard(c: CanvasRenderingContext2D, text: string): void {
   c.beginPath();
   c.roundRect(x, y, w, h, 8);
   c.stroke();
+  if (ask) {
+    // The question it answers, quiet, with a rule under it.
+    c.fillStyle = DIM;
+    c.font = `400 13px ${SANS}`;
+    c.fillText(askLine, x + pad, y + pad + 8);
+    c.fillStyle = FAINT;
+    c.fillRect(x + pad, y + pad + askH - 3, w - 2 * pad, 1);
+  }
   c.fillStyle = FG;
-  lines.forEach((line, i) => c.fillText(line, x + pad, y + pad + i * lineH + lineH / 2));
+  c.font = `600 15px ${SANS}`;
+  lines.forEach((line, i) => c.fillText(line, x + pad, y + pad + askH + i * lineH + lineH / 2));
 }
 
 export function drawFrame(input: FrameInput, canvas?: HTMLCanvasElement): HTMLCanvasElement {
@@ -340,7 +354,7 @@ export function drawFrame(input: FrameInput, canvas?: HTMLCanvasElement): HTMLCa
     c.textBaseline = "top";
     input.message.split("\n").forEach((line, i) => c.fillText(line, TERM_X + 4, TERM_Y + 10 + i * 21));
   }
-  if (input.card) drawCard(c, input.card);
+  if (input.card) drawCard(c, input.card, input.cardAsk);
   return cv;
 }
 

@@ -16,19 +16,130 @@ export interface Mic {
   stop(): Promise<void>;
 }
 
+/**
+ * Light, transcription-safe clean-up of the glasses' raw microphone signal. There is deliberately
+ * NO noise suppression: denoisers smear consonants and modern speech recognition handles noise
+ * better on its own. Nothing here removes any part of the voice:
+ * - a gentle high-pass at 70 Hz, below the lowest speaking voice, takes out DC offset and rumble
+ *   (wind, handling noise, the hinge);
+ * - a slow automatic gain lifts quiet speech (the mic sits far from the mouth), at most 3x, and
+ *   only when the sound is clearly above the background noise, so steady noise is never pumped
+ *   up and the voice detector is never kept busy by it;
+ * - a soft limiter only touches peaks that would otherwise clip.
+ * Glasses audio only; ?rawmic=1 switches it all off.
+ */
+export class Conditioner {
+  private x1 = 0;
+  private y1 = 0;
+  private gain = 1;
+  private carry: number | null = null;
+  private reports = 0;
+  private stat = { n: 0, sumSq: 0, peak: 0, clipped: 0, floor: 1, loud: 0, at: Date.now() };
+  /** Recent loudness, ~3 s of it: its quietest moment is the background noise level. */
+  private recent: { rms: number; secs: number }[] = [];
+  /** One-pole high-pass at ~70 Hz for 16 kHz. */
+  private static readonly R = 1 - (2 * Math.PI * 70) / 16000;
+  private static readonly TARGET_RMS = 0.08;
+  private static readonly SPEECH_RMS = 0.012;
+  /** Speech must be this many times above the background (about 10 dB) to move the gain. */
+  private static readonly OVER_FLOOR = 3.2;
+  private static readonly GAIN_MAX = 3;
+
+  process(bytes: Uint8Array): Uint8Array {
+    // Samples are 2 bytes: an odd byte waits for the next chunk.
+    let src = bytes;
+    if (this.carry !== null) {
+      src = new Uint8Array(bytes.length + 1);
+      src[0] = this.carry;
+      src.set(bytes, 1);
+      this.carry = null;
+    }
+    const n = src.length >> 1;
+    if (src.length & 1) this.carry = src[src.length - 1];
+    if (!n) return new Uint8Array(0);
+    const inV = new DataView(src.buffer, src.byteOffset, n * 2);
+    const f = new Float32Array(n);
+    let sumSq = 0;
+    for (let i = 0; i < n; i++) {
+      const x = inV.getInt16(i * 2, true) / 32768;
+      const y = x - this.x1 + Conditioner.R * this.y1;
+      this.x1 = x;
+      this.y1 = y;
+      f[i] = y;
+      sumSq += y * y;
+    }
+    const rms = Math.sqrt(sumSq / n);
+    // Background noise = the quietest moment of the last ~3 s (people pause between words;
+    // steady noise never goes away). Until a second has been heard, the gain does not move.
+    this.recent.push({ rms, secs: n / 16000 });
+    let heard = this.recent.reduce((t, r) => t + r.secs, 0);
+    while (heard - this.recent[0].secs > 3) heard -= this.recent.shift()!.secs;
+    const floor = heard >= 1 ? Math.min(...this.recent.map((r) => r.rms)) : Infinity;
+    if (rms > Conditioner.SPEECH_RMS && rms > floor * Conditioner.OVER_FLOOR) {
+      const want = Math.min(Conditioner.GAIN_MAX, Math.max(1, Conditioner.TARGET_RMS / rms));
+      // Down fast (a loud word), up slowly (so a pause does not make the next word boom).
+      this.gain += (want - this.gain) * (want < this.gain ? 0.5 : 0.08);
+    }
+    const out = new Uint8Array(n * 2);
+    const outV = new DataView(out.buffer);
+    let peak = 0;
+    let clipped = 0;
+    for (let i = 0; i < n; i++) {
+      let v = f[i] * this.gain;
+      const a = Math.abs(v);
+      if (a > 0.9) { v = Math.sign(v) * (0.9 + 0.1 * Math.tanh((a - 0.9) / 0.1)); clipped++; }
+      if (a > peak) peak = a;
+      outV.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(v * 32767))), true);
+    }
+    this.report(sumSq, n, peak, clipped, rms);
+    return out;
+  }
+
+  /** A few level readings to the diagnostics log, to tune this on real glasses. */
+  private report(sumSq: number, n: number, peak: number, clipped: number, blockRms: number): void {
+    const s = this.stat;
+    s.n += n;
+    s.sumSq += sumSq;
+    s.peak = Math.max(s.peak, peak);
+    s.clipped += clipped;
+    // Quietest and loudest stretch: the background noise floor vs speech, before any gain.
+    if (n >= 160) { s.floor = Math.min(s.floor, blockRms); s.loud = Math.max(s.loud, blockRms); }
+    if (Date.now() - s.at < 15000 || this.reports >= 12) return;
+    this.reports++;
+    const db = (x: number) => Math.round(20 * Math.log10(x + 1e-6));
+    diag("mic-level", {
+      rmsDb: Math.round(10 * Math.log10(s.sumSq / Math.max(1, s.n) + 1e-12)), noiseDb: db(s.floor), speechDb: db(s.loud),
+      snrDb: db(s.loud) - db(s.floor), peak: Math.round(s.peak * 100) / 100, gain: Math.round(this.gain * 10) / 10, clipped: s.clipped,
+    });
+    this.stat = { n: 0, sumSq: 0, peak: 0, clipped: 0, floor: 1, loud: 0, at: Date.now() };
+  }
+
+  reset(): void {
+    this.x1 = this.y1 = 0;
+    this.carry = null;
+    this.recent = [];
+  }
+}
+
 /** Glasses microphones via the Even app bridge. PCM arrives on the hub event stream. */
 export class BridgeMic implements Mic {
   readonly mustStart = false;
   onPcm: (bytes: Uint8Array) => void = () => {};
+  private clean = new Conditioner();
+  /** ?rawmic=1 turns the clean-up off (to compare). */
+  private raw = new URLSearchParams(location.search).get("rawmic") === "1";
 
   constructor(private bridge: EvenAppBridge) {}
 
   /** Called by the app's hub-event handler for every audioEvent. */
   feed(bytes: Uint8Array): void {
-    this.onPcm(bytes);
+    if (this.raw) return this.onPcm(bytes);
+    const out = this.clean.process(bytes);
+    if (out.length) this.onPcm(out);
   }
 
   async start(): Promise<boolean> {
+    this.clean.reset();
     try {
       const ok = await this.bridge.audioControl(true, AudioInputSource.Glasses);
       diag("mic-open", { ok });

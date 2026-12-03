@@ -1,5 +1,8 @@
 // The phone side: a viewer for things the agents made, with comments. Everything here is also
 // reachable by voice (show_on_phone, read_comments, add_comment...), the screen is just a view.
+// The Activity tab lists every command and action the voice ran, with live output.
+
+import type { ActivityItem } from "./protocol";
 
 export interface Comment { id: string; text: string; by: string; at: number }
 export interface Artifact {
@@ -39,7 +42,19 @@ const ICONS: Record<string, string> = {
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
   note: '<path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/><path d="M8.5 9h7M8.5 12.5h5"/>',
   download: '<path d="M12 4v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19h14"/>',
+  term: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M12.5 15H17"/>',
+  task: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
+  msg: '<path d="M4 5h16v11H9l-5 4z"/>',
+  key: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 11h.01M11 11h.01M15 11h.01M17 11h.01M8 14h8"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  device: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  dot: '<circle cx="12" cy="12" r="3.5"/>',
 };
+const ACT_ICON: Record<string, string> = {
+  start_task: "task", add_terminal: "task", message_agent: "msg", message_all_agents: "msg", answer_prompt: "key", press_key: "key",
+  interrupt: "stop", remove_terminal: "stop", background_job: "stop", switch_device: "device", add_device: "device", rename_device: "device", remove_device: "device",
+};
+const STATUS: Record<string, string> = { running: "running", ok: "done", failed: "failed", stopped: "stopped", held: "needs yes", asked: "asked you", lost: "lost" };
 const icon = (k: string) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] ?? ICONS.file}</svg>`;
 
@@ -51,6 +66,12 @@ function ago(ts: number): string {
   return new Date(ts).toLocaleDateString();
 }
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+function dur(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, ms)} ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+  if (ms < 3600000) return `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`;
+  return `${(ms / 3600000).toFixed(1)} h`;
+}
 
 export interface Device {
   n: number; id: string; name: string; host: string; os: string; online: boolean; active: boolean; lastSeen: number | null; version: string;
@@ -69,10 +90,16 @@ export class Phone {
   /** Full text of notes fetched so far. */
   private noteTexts = new Map<number, string>();
   private noteWaiters = new Map<number, ((t: string) => void)[]>();
+  /** Activity rows, by id; which are opened up; full output fetched for finished jobs. */
+  private acts = new Map<string, ActivityItem>();
+  private actOpen = new Set<string>();
+  private actFull = new Map<string, string>();
+  private actTimer: ReturnType<typeof setInterval> | undefined;
+  private tabNow: "artifacts" | "activity" | "devices" | "glasses" = "artifacts";
 
   constructor(private host: PhoneHost) {
     document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) =>
-      b.addEventListener("click", () => this.tab(b.dataset.tab as "artifacts" | "devices" | "glasses")),
+      b.addEventListener("click", () => this.tab(b.dataset.tab as "artifacts" | "activity" | "devices" | "glasses")),
     );
     $("v-back").addEventListener("click", () => this.close());
     $("pair").addEventListener("submit", (e) => {
@@ -120,11 +147,131 @@ export class Phone {
     return this.items.find((a) => a.n === this.open);
   }
 
-  tab(which: "artifacts" | "devices" | "glasses"): void {
+  tab(which: "artifacts" | "activity" | "devices" | "glasses"): void {
+    this.tabNow = which;
     document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === which)));
     $("tab-artifacts").hidden = which !== "artifacts";
+    $("tab-activity").hidden = which !== "activity";
     $("tab-devices").hidden = which !== "devices";
     $("tab-glasses").hidden = which !== "glasses";
+    if (which === "activity") this.renderActivity();
+  }
+
+  // ---- activity: what the voice ran
+
+  activityAll(items: ActivityItem[]): void {
+    this.acts = new Map(items.map((a) => [a.id, a]));
+    this.renderActivity();
+  }
+
+  activityOne(item: ActivityItem): void {
+    const had = this.acts.get(item.id);
+    this.acts.set(item.id, item);
+    // Something new the voice started: open it, so its output shows without a tap.
+    if (!had && (item.kind === "job" || item.kind === "command")) this.actOpen.add(item.id);
+    if (had?.status === "running" && item.status !== "running") this.actFull.delete(item.id);
+    while (this.acts.size > 200) this.acts.delete(this.acts.keys().next().value!);
+    this.renderActivity();
+  }
+
+  jobOutput(id: string, output: string, status: string): void {
+    this.actFull.set(id, output || "(no output)");
+    const a = this.acts.get(id);
+    if (a && status && status !== "gone") a.status = status;
+    this.renderActivity();
+  }
+
+  runningJobs(): number {
+    let n = 0;
+    for (const a of this.acts.values()) if (a.kind === "job" && a.status === "running") n++;
+    return n;
+  }
+
+  private renderActivity(): void {
+    const items = [...this.acts.values()].sort((a, b) => b.at - a.at);
+    const running = this.runningJobs();
+    const count = $("acount");
+    count.textContent = String(running || items.length);
+    count.classList.toggle("live", running > 0);
+    // Running jobs tick their timers while the tab is open.
+    clearInterval(this.actTimer);
+    if (running && this.tabNow === "activity") this.actTimer = setInterval(() => this.renderActivity(), 1000);
+    if (this.tabNow !== "activity") return;
+    $("act-empty").hidden = items.length > 0;
+    const box = $("activity");
+    // Keep the reading position inside output boxes across re-renders.
+    const scrolls = new Map<string, { top: number; atEnd: boolean }>();
+    box.querySelectorAll<HTMLElement>(".act").forEach((el) => {
+      const pre = el.querySelector("pre");
+      if (pre) scrolls.set(el.dataset.id!, { top: pre.scrollTop, atEnd: pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4 });
+    });
+    box.innerHTML = "";
+    for (const a of items) box.appendChild(this.actRow(a, scrolls.get(a.id)));
+  }
+
+  private actRow(a: ActivityItem, scroll?: { top: number; atEnd: boolean }): HTMLElement {
+    const el = document.createElement("div");
+    const open = this.actOpen.has(a.id);
+    el.className = `act s-${a.status}${open ? " open" : ""}`;
+    el.dataset.id = a.id;
+    const isCmd = a.kind === "job" || a.kind === "command";
+    const ic = isCmd ? "term" : ACT_ICON[a.tool ?? ""] ?? "dot";
+    const ran = a.kind === "job" ? (a.status === "running" ? `running ${dur(Date.now() - a.at)}` : a.endedAt ? dur(a.endedAt - a.at) : "") : "";
+    const where = a.kind === "job" ? a.detail ?? "" : "";
+    const meta = [a.device, where, ago(a.at), ran].filter(Boolean).map((x) => esc(String(x))).join(" &middot; ");
+    const badge = a.status === "failed" && a.exit !== null && a.exit !== undefined ? `exit ${a.exit}` : STATUS[a.status] ?? a.status;
+    const sub = a.kind !== "job" && a.detail ? `<small class="ad">${esc(a.detail)}</small>` : "";
+    const hasOut = isCmd && (a.tail || this.actFull.has(a.id) || a.status === "running");
+    el.innerHTML = `<span class="ai">${icon(ic)}</span><div class="ab"><div class="at${isCmd ? " mono" : ""}">${esc(a.title)}</div>${sub}<small class="am">${meta}</small></div><span class="ast">${esc(badge)}</span>`;
+    if (open && hasOut) {
+      const body = document.createElement("div");
+      body.className = "abody";
+      const pre = document.createElement("pre");
+      pre.textContent = this.actFull.get(a.id) ?? (a.tail || (a.status === "running" ? "(no output yet)" : "(no output)"));
+      body.appendChild(pre);
+      const btns = document.createElement("div");
+      btns.className = "abtns";
+      if (a.kind === "job" && a.status === "running") {
+        const stop = document.createElement("button");
+        stop.type = "button";
+        stop.className = "stop";
+        stop.textContent = "Stop";
+        stop.addEventListener("click", (e) => { e.stopPropagation(); stop.textContent = "Stopping..."; this.host.send({ type: "job", action: "stop", id: a.id }); });
+        btns.appendChild(stop);
+      }
+      if (a.kind === "job" && !this.actFull.has(a.id)) {
+        const full = document.createElement("button");
+        full.type = "button";
+        full.textContent = "Full output";
+        full.addEventListener("click", (e) => { e.stopPropagation(); full.textContent = "Loading..."; this.host.send({ type: "job", action: "output", id: a.id }); });
+        btns.appendChild(full);
+      }
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.textContent = "Copy";
+      copy.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try { await navigator.clipboard.writeText(`${a.title}\n${pre.textContent ?? ""}`); copy.textContent = "Copied"; } catch { copy.textContent = "Copy blocked"; }
+        setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+      });
+      btns.appendChild(copy);
+      body.appendChild(btns);
+      body.addEventListener("click", (e) => e.stopPropagation());
+      el.appendChild(body);
+      requestAnimationFrame(() => {
+        // Follow live output unless the user scrolled up to read.
+        if (!scroll || scroll.atEnd) pre.scrollTop = pre.scrollHeight;
+        else pre.scrollTop = scroll.top;
+      });
+    }
+    if (hasOut) {
+      el.setAttribute("role", "button");
+      el.tabIndex = 0;
+      const toggle = () => { if (this.actOpen.has(a.id)) this.actOpen.delete(a.id); else this.actOpen.add(a.id); this.renderActivity(); };
+      el.addEventListener("click", toggle);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter") toggle(); });
+    }
+    return el;
   }
 
   /** Paired computers, from the Worker. */

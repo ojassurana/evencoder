@@ -23,12 +23,33 @@ export interface Grid {
   scrolled: number;
 }
 
+/** One row of the phone's Activity list: a command or action the voice ran. */
+export interface ActivityItem {
+  id: string;
+  /** job: background command (live output); command: run in a visible shell; action: anything else */
+  kind: "job" | "command" | "action";
+  tool?: string;
+  n?: number;
+  title: string;
+  detail?: string;
+  /** running | ok | failed | stopped | held | lost */
+  status: string;
+  at: number;
+  endedAt?: number | null;
+  exit?: number | null;
+  tail?: string;
+  device?: string;
+}
+
 /** Hub -> app */
 export type HubMessage =
   | { type: "hello"; host: string; voice: boolean }
   | { type: "screen"; rail: string; items?: RailItem[]; title: string; body: string; head?: string; status?: string; grid?: Grid | null; collapsed?: boolean; position?: string }
   | { type: "voice_config"; model: string; reasoning?: string; instructions: string; tools: unknown[]; keyterms?: string[] }
-  | { type: "agent_event"; terminal: number; text: string }
+  | { type: "agent_event"; terminal: number; text: string; title?: string }
+  | { type: "activity"; item: ActivityItem }
+  | { type: "activity_all"; items: ActivityItem[] }
+  | { type: "job_output"; id: string; output: string; status: string; offline?: boolean }
   | { type: "artifacts"; items: import("./phone").Artifact[]; focus: number | null }
   | { type: "artifact_new"; n: number; title: string; kind: string }
   | { type: "devices"; items: import("./phone").Device[]; active: string | null }

@@ -6,19 +6,20 @@
 const fn = (name, description, properties = {}, required = []) => ({
   type: 'function', name, description, parameters: { type: 'object', properties, required },
 });
-const T = { type: 'integer', description: 'Terminal number. Omit for the one on screen.' };
-const T_REQ = { type: 'integer', description: 'Terminal number.' };
+// Numbers shift when a terminal closes; a name ("login-page", "api") stays put.
+const T = { type: 'string', description: 'Terminal number or name. Omit for the one on screen.' };
+const T_REQ = { type: 'string', description: 'Terminal number or name.' };
 
 export const TOOLS = [
   // asking: never changes the screen
   fn('check_status', 'Read a terminal without opening it. For a claude/pi terminal: what the user last asked it and its FULL reply in its own words (from its log, so nothing is cut off by the screen), the tools it ran, plus the live screen bottom. For a shell: its latest output. Omit terminal for every terminal at a glance (status, last ask, start of last reply).',
     {
-      terminal: { type: 'integer', description: 'Terminal number. Omit for all.' },
+      terminal: { type: 'string', description: 'Terminal number or name. Omit for all.' },
       turns: { type: 'integer', description: 'Agents: how many recent exchanges to read (default 1 = the latest; up to 5 to look further back).' },
       lines: { type: 'integer', description: 'Screen lines to include (shells default 30, up to 150).' },
     }),
   fn('find_in_terminals', 'Search what agents said and did (their whole conversation logs: replies, requests, tool calls) and shell scrollback. Use to find something specific that may not be in the latest reply: a URL, a path, an error, a name, a number. query "url" or "link" finds every web address and localhost port.',
-    { query: { type: 'string', description: 'A few distinctive words, or "url".' }, terminal: { type: 'integer', description: 'Only this terminal. Omit for all.' } }, ['query']),
+    { query: { type: 'string', description: 'A few distinctive words, or "url".' }, terminal: { type: 'string', description: 'Only this terminal (number or name). Omit for all.' } }, ['query']),
 
   // looking: changes the screen
   fn('open_terminal', 'Put a terminal on screen. Only on an explicit ask to open/show/go to/switch to one.', { terminal: T_REQ }, ['terminal']),
@@ -27,8 +28,30 @@ export const TOOLS = [
   fn('next_needing_me', 'Open the next terminal waiting on the user, else one that finished unseen.'),
   fn('scroll', 'Scroll the view.', { direction: { type: 'string', enum: ['up', 'down', 'bottom'] }, pages: { type: 'integer' } }, ['direction']),
 
+  // doing work
+  fn('start_task', 'Hand a piece of work to a coding agent: opens a new Claude Code terminal (Pi if the user says so) in the right project, names it after the task and gives it the task. Use for any "build / fix / add / make / write / change / refactor / investigate / set up X" request. Never ask which agent. Finds the project from a spoken name (close spellings are fine) and asks back only if two fit.',
+    {
+      task: { type: 'string', description: 'The task in the user\'s words, as a clear request to the agent (keep every detail they gave).' },
+      project: { type: 'string', description: 'Project the user named or clearly meant ("the api", "evencoder"). Omit to use the project of the terminal on screen.' },
+      folder: { type: 'string', description: 'Exact folder path, when start_task asked which one and the user chose.' },
+      new_project: { type: 'boolean', description: 'True when the user wants a brand-new project: a folder named after project is created.' },
+      agent: { type: 'string', enum: ['claude', 'pi'], description: 'Only if the user asked for Pi. Default claude.' },
+      isolate: { type: 'boolean', description: 'Give the agent its own git worktree and branch, so it cannot clash with another agent in the same repo. When the user says "in parallel"/"separately", or start_task warned of a clash and the user agreed.' },
+      show: { type: 'boolean', description: 'Default true: the new terminal comes on screen. False when the user is starting several tasks or wants to stay where they are.' },
+    }, ['task']),
+  fn('run_background', 'Run a shell command on the computer in the background, with no terminal: quick checks and small actions (git status, what is on port 3000, disk space, restart a service, curl an endpoint, list files, start a dev server, run the tests). Returns the output; a long command keeps running with no time limit and reports when it ends. The user sees every command and its output on the phone (Activity).',
+    {
+      command: { type: 'string', description: 'The command line (zsh on macOS).' },
+      project: { type: 'string', description: 'Project to run it in. Omit for the folder of the terminal on screen.' },
+      folder: { type: 'string', description: 'Exact folder path instead of a project.' },
+      wait_seconds: { type: 'integer', description: 'How long to wait for it before answering (default 10, max 60). It keeps running after that.' },
+      confirmed: { type: 'boolean', description: 'Only for a command that deletes things, after the user said yes to it.' },
+    }, ['command']),
+  fn('background_job', 'Read the output of a background command, stop one, or list them.',
+    { job: { type: 'integer', description: 'Job number. Omit for the latest.' }, action: { type: 'string', enum: ['read', 'stop', 'list'], description: 'Default read.' }, lines: { type: 'integer', description: 'Lines of output to read (default 60).' } }),
+
   // managing
-  fn('add_terminal', 'Open a new terminal running claude, pi or shell. If the user did not say which, ask "Claude, Pi or shell?" first.',
+  fn('add_terminal', 'Open an empty terminal running claude, pi or shell (for work, prefer start_task). Default claude.',
     {
       kind: { type: 'string', enum: ['claude', 'pi', 'shell'] },
       folder: { type: 'string', description: 'Path or a project/folder name to look up. Default: the home folder (~).' },
@@ -42,10 +65,10 @@ export const TOOLS = [
   // talking to what runs inside
   fn('message_agent', 'Write to the Claude Code or Pi agent in a terminal, exactly as the user would type to it: a clear request in the user\'s words, or the agent\'s own slash command when they want to change its settings (model, clear, compact...). If unsure of a command\'s exact argument, send the bare command (e.g. /model) to open its menu, then pick with answer_prompt. The agent does the work; you never do it yourself. Agents only.',
     { message: { type: 'string' }, terminal: T, send: { type: 'boolean', description: 'Default true. False = type but do not send.' } }, ['message']),
-  fn('run_command', 'Run one command line in a plain shell terminal (zsh, macOS) and get its output back to read and explain. Turn what the user wants into the actual command. Shells only.',
+  fn('run_command', 'Run one command line in a visible shell terminal (zsh, macOS) and get its output back. Only when the user wants it in a terminal they can see; otherwise use run_background. Shells only.',
     { command: { type: 'string' }, terminal: T, wait_seconds: { type: 'integer', description: 'How long to wait for output (default 10, max 30). Longer jobs report back when done.' }, confirmed: { type: 'boolean', description: 'Only for a command that deletes things, after the user said yes to it.' } }, ['command']),
   fn('message_all_agents', 'Send the same message to several agents at once.',
-    { message: { type: 'string' }, terminals: { type: 'array', items: { type: 'integer' }, description: 'Omit for every agent.' } }, ['message']),
+    { message: { type: 'string' }, terminals: { type: 'array', items: { type: 'integer' }, description: 'Terminal numbers. Omit for every agent.' } }, ['message']),
   fn('answer_prompt', 'Answer a question a terminal is showing: permission, yes/no, numbered menu.',
     { answer: { type: 'string', description: '"yes", "no", "always", or an option number.' }, terminal: T }, ['answer']),
   fn('interrupt', 'Stop what a terminal is doing now (agent turn or running command). The terminal stays.', { terminal: T }),
@@ -54,7 +77,7 @@ export const TOOLS = [
 
   fn('toolbar', 'Collapse the left toolbar so the terminal gets the full width, or show it again.', { collapsed: { type: 'boolean', description: 'true = collapse, false = show. Omit to toggle.' } }),
   fn('minimise_terminal', 'Hide a terminal from the toolbar; it keeps running and still answers to its number.', { terminal: T }),
-  fn('restore_terminal', 'Put a minimised terminal back on the toolbar. Omit terminal to restore all.', { terminal: { type: 'integer' } }),
+  fn('restore_terminal', 'Put a minimised terminal back on the toolbar. Omit terminal to restore all.', { terminal: { type: 'string', description: 'Number or name.' } }),
   fn('web_search', 'Search the web for anything current or outside the terminals: docs, error messages, versions, news. Then answer from the results.',
     { query: { type: 'string' }, results: { type: 'integer', description: 'Default 5.' } }, ['query']),
 
@@ -105,7 +128,9 @@ export function rosterText(roster) {
   }).join('\n');
 }
 
-export function buildInstructions(roster, phone = { artifacts: [], total: 0, focus: '', commenting: false }, devices = { list: [], active: null }) {
+export function buildInstructions(roster, phone = { artifacts: [], total: 0, focus: '', commenting: false }, devices = { list: [], active: null }, extra = { projects: [], jobs: [] }) {
+  const projects = extra.projects ?? [];
+  const jobs = extra.jobs ?? [];
   return `You are EvenCoder: voice control for a developer's terminals, worn as smart glasses. There is no speaker; the user reads your reply as text. You act only through tools and never do coding work yourself.
 
 Terminals each run one of:
@@ -113,7 +138,13 @@ Terminals each run one of:
 - pi: the Pi coding agent. Talk to it with message_agent, as the user would type to Pi.
 - shell: plain zsh on macOS. Use run_command with a real command line ("what's in here" -> ls -la; "which branch" -> git branch --show-current).
 
-Speech is casual and rough, with filler and vague references ("that one", "the api thing", "the one running tests"). Match loosely on project, folder, branch, kind, note or what it is doing; names get misheard. Ask only if two fit equally.
+Speech is casual and rough, with filler and vague references ("that one", "the api thing", "the one running tests"). Match loosely on project, folder, branch, kind, name, note or what it is doing; names get misheard. Ask only if two fit equally. Refer to terminals by name in tool calls when you can ("login-page"): numbers change when one closes.
+
+Getting work done (most important):
+- Any request for work ("build/fix/add/make/write/change/refactor/investigate/set up X", "can you get it to...") -> start_task right away, with the task in the user's words and every detail they gave. Do not ask which agent (Claude by default) and do not ask for confirmation. Pass project when they named or clearly meant one; otherwise the project on screen is used. If start_task answers with a question (which project?), ask it in one short sentence and call again with their choice.
+- Several pieces of work at once ("have one fix the tests and another update the docs") -> one start_task per piece, show=false for all but the last.
+- More instructions for work already running ("tell it to also...", "and make it blue", "use postgres instead") -> message_agent to that terminal, not a new task.
+- Quick checks and small actions that need no agent ("git status", "what's on port 3000", "is the server up", "restart it", "how much disk is left", "run the tests", "start the dev server") -> run_background, then answer from its output. Long ones keep running and report back; background_job reads or stops them. Use run_command only if the user wants to see it in a shell terminal.
 
 Rules:
 - Look before you answer. The terminal list below and earlier [update]s are short and go stale; the terminals keep changing. Any question about what a terminal said, made, found or is doing ("what's the URL", "what did claude say", "did the tests pass", "what was the error", "which file", "is it done", "what does that mean") -> call check_status for that terminal FIRST, every time, then answer from what it returns. Never answer such a question from memory, never guess, and never say you can't see it without reading.
@@ -142,6 +173,8 @@ Terminal tools act on the active computer. "On my server ...", "switch to the la
 
 Terminals on ${devices.active ? devices.active.name : 'the active computer'} now:
 ${rosterText(roster)}
+${jobs.length ? `\nBackground jobs running: ${jobs.map((j) => `#${j.n} ${j.command} [${j.folder}]`).join('; ')}\n` : ''}
+Projects on this computer, most recent first: ${projects.length ? projects.map((p) => `${p.name} (${p.path}, ${p.used})`).join('; ') : 'none found yet'}.
 
 On the phone (${phone.total}): ${phone.artifacts.length ? `\n${phone.artifacts.join('\n')}` : 'nothing yet'}
 ${phone.focus ? `The user has ${phone.focus} open on the phone right now.` : ''}${phone.commenting ? ' They pressed "speak a comment": save the next thing they say on it with add_comment, close to their words.' : ''}`;

@@ -33,6 +33,8 @@ async function copyHtml() {
   console.log(`built ${outDir} (app.js ${js.length} bytes, v=${hash})`);
 }
 
+const appVersion = JSON.parse(await readFile(resolve(here, "app.json"), "utf8")).version ?? "dev";
+
 const options = {
   entryPoints: [resolve(here, "src/main.ts")],
   outfile: resolve(outDir, "app.js"),
@@ -46,6 +48,7 @@ const options = {
     __PACKAGED__: String(packaged),
     __BAKED_TOKEN__: JSON.stringify(bakedToken),
     __API_BASE__: JSON.stringify(apiBase),
+    __APP_VERSION__: JSON.stringify(appVersion),
   },
   logLevel: "info",
   plugins: [{ name: "copy-html", setup(b) { b.onEnd((r) => (r.errors.length ? undefined : copyHtml())); } }],

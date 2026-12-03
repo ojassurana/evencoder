@@ -11,6 +11,7 @@ import { Voice, type VoiceState } from "./voice";
 declare const __PACKAGED__: boolean;
 declare const __BAKED_TOKEN__: string;
 declare const __API_BASE__: string;
+declare const __APP_VERSION__: string;
 
 const KEY_TOKEN = "evencoder.token";
 const TAP_DEFER_MS = 350;
@@ -52,7 +53,13 @@ class App {
   private thinking = false;
   private lineTimer: ReturnType<typeof setTimeout> | undefined;
   private card = ""; // an answer shown over the terminal
+  private cardAsk = ""; // what the user asked, shown above the answer
   private cardTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The user's last finished sentence (for the answer card). */
+  private lastAsk = "";
+  private lastAskAt = 0;
+  /** Background commands running on the computers (from the Activity feed). */
+  private jobsRunning = 0;
   private alert = "";
   private alertTimer: ReturnType<typeof setTimeout> | undefined;
   private lastSpeechAt = Date.now();
@@ -74,10 +81,11 @@ class App {
         if (state === "listening") this.hubVoice = true; // the key was added after we connected
         this.draw();
       },
-      onHeard: (text) => {
+      onHeard: (text, final) => {
         this.lastSpeechAt = Date.now();
         this.line = ascii(text) ? `"${ascii(text)}"` : "(heard you)";
         this.lineIsSpeech = true;
+        if (final && ascii(text)) { this.lastAsk = ascii(text); this.lastAskAt = Date.now(); }
         this.draw();
       },
       onSpeech: (started) => {
@@ -96,8 +104,8 @@ class App {
         this.line = clean;
         this.lineIsSpeech = false;
         this.lineAt = Date.now();
-        // Answers and questions do not fit the one-line strip: put them on a card.
-        if (final && (clean.endsWith("?") || width(clean) > STRIP_PX - 130)) this.setCard(clean);
+        // Answers and questions do not fit the one-line strip: put them on a card, under what was asked.
+        if (final && (clean.endsWith("?") || width(clean) > STRIP_PX - 130)) this.setCard(clean, Date.now() - this.lastAskAt < 60000 ? this.lastAsk : "");
         this.draw();
       },
       onBusy: (busy) => {
@@ -123,7 +131,8 @@ class App {
     $("mode").textContent = this.bridge ? "On glasses" : "Browser preview";
     this.token = await this.loadToken();
     diagConfig(this.base, this.token);
-    diag("boot", { glasses: !!this.bridge, packaged: __PACKAGED__, ua: navigator.userAgent });
+    diag("boot", { version: __APP_VERSION__, glasses: !!this.bridge, packaged: __PACKAGED__, ua: navigator.userAgent });
+    $("version").textContent = `App ${__APP_VERSION__}`;
 
     this.bridge?.onEvenHubEvent((ev) => this.onHubEvent(ev));
     $("mic").addEventListener("click", () => void this.toggleMic());
@@ -134,6 +143,8 @@ class App {
       if (!text) return;
       if (this.voice.sendText(text)) {
         this.line = `"${ascii(text)}"`;
+        this.lastAsk = ascii(text);
+        this.lastAskAt = Date.now();
         input.value = "";
       } else {
         this.line = "turn the mic on first";
@@ -269,12 +280,23 @@ class App {
         clearTimeout(this.alertTimer);
         this.alertTimer = setTimeout(() => { this.alert = ""; this.draw(); }, 9000);
         break;
+      case "activity":
+        this.phone.activityOne(msg.item);
+        this.countJobs();
+        break;
+      case "activity_all":
+        this.phone.activityAll(msg.items);
+        this.countJobs();
+        break;
+      case "job_output":
+        this.phone.jobOutput(msg.id, msg.output, msg.status);
+        return;
       case "agent_event":
         // An agent finished or asked something, or a long command ended: have the model read it
         // and say what happened. With the mic off, a plain alert has to do.
         if (this.micOn && this.voiceState === "listening") this.voice.inject(msg.text);
         else {
-          this.alert = ascii(`terminal ${msg.terminal} has news - tap to ask`);
+          this.alert = ascii(msg.terminal ? `terminal ${msg.terminal} has news - tap to ask` : `${msg.title || "background job ended"} - tap to ask`);
           clearTimeout(this.alertTimer);
           this.alertTimer = setTimeout(() => { this.alert = ""; this.draw(); }, 10000);
         }
@@ -335,11 +357,16 @@ class App {
     this.draw();
   }
 
-  private setCard(text: string): void {
+  private setCard(text: string, ask = ""): void {
     clearTimeout(this.cardTimer);
     this.card = text;
+    this.cardAsk = text ? ask : "";
     // Long enough to read: about a quarter of a second per word on top of a base.
-    if (text) this.cardTimer = setTimeout(() => { this.card = ""; this.draw(); }, 7000 + text.split(" ").length * 280);
+    if (text) this.cardTimer = setTimeout(() => { this.card = ""; this.cardAsk = ""; this.draw(); }, 7000 + (text.split(" ").length + ask.split(" ").length / 2) * 280);
+  }
+
+  private countJobs(): void {
+    this.jobsRunning = this.phone.runningJobs();
   }
 
   private toggleMic(): Promise<void> {
@@ -407,23 +434,32 @@ class App {
 
   // ---- drawing
 
-  /** The bottom line: what the glasses are doing right now, bright only when it matters. */
+  /**
+   * The bottom line: what the glasses are doing right now, bright only when it matters.
+   *   You: <your words as you say them>        while talking
+   *   Working on it: <what you said>           while it thinks and acts
+   *   => <what it did or said>                 for a few seconds after
+   *   Listening  |  2 jobs running             otherwise
+   */
   private strip(): { text: string; level: number } {
     if (!this.token) return { text: "Not paired - scan the QR from the computer", level: 4 };
     if (!this.hubOpen) return { text: "Reconnecting to EvenCoder...", level: 4 };
     if (!this.hubVoice) return { text: "Voice is not set up on the server", level: 4 };
     const alert = this.alert ? `! ${this.alert}` : "";
-    if (!this.micOn) return { text: fitHead(alert ? `Mic off  |  ${alert}` : "Mic off - tap to talk", STRIP_PX), level: alert ? 3 : 1 };
-    if (this.voiceState !== "listening") return { text: fitHead(`Connecting voice...${this.voiceDetail ? ` (${ascii(this.voiceDetail)})` : ""}`, STRIP_PX), level: 2 };
+    const jobs = this.jobsRunning ? `${this.jobsRunning} job${this.jobsRunning > 1 ? "s" : ""} running` : "";
+    if (!this.micOn) return { text: fitHead(alert ? `Mic off  |  ${alert}` : `Mic off - tap to talk${jobs ? `  |  ${jobs}` : ""}`, STRIP_PX), level: alert ? 3 : 1 };
+    // Words spoken while connecting are kept and sent, so say it is fine to talk.
+    if (this.voiceState !== "listening") return { text: fitHead(`Connecting - go ahead and talk${this.voiceDetail ? ` (${ascii(this.voiceDetail)})` : ""}`, STRIP_PX), level: 2 };
     const room = STRIP_PX - 40;
+    const words = this.line.replace(/^"|"$/g, "");
     if (this.speaking) {
       // The newest words matter while talking.
-      return { text: `> ${fitTail(this.lineIsSpeech ? this.line.replace(/^"|"$/g, "") : "...", room)}`, level: 4 };
+      return { text: `You: ${fitTail(this.lineIsSpeech ? words : "...", room - 20)}`, level: 4 };
     }
-    if (this.thinking && this.lineIsSpeech) return { text: `> ${fitHead(this.line.replace(/^"|"$/g, ""), room - 50)}  ...`, level: 4 };
+    if (this.thinking) return { text: this.lineIsSpeech ? `Working on it: ${fitHead(words, room - 110)}` : "Working on it...", level: 4 };
     if (alert) return { text: fitHead(alert, STRIP_PX), level: 4 };
-    if (this.line && !this.lineIsSpeech && Date.now() - this.lineAt < RESULT_MS) return { text: `+ ${fitHead(this.line, room)}`, level: 3 };
-    return { text: "Listening", level: 1 };
+    if (this.line && !this.lineIsSpeech && Date.now() - this.lineAt < RESULT_MS) return { text: `=> ${fitHead(this.line, room)}`, level: 3 };
+    return { text: jobs ? `Listening  |  ${jobs}` : "Listening", level: 1 };
   }
 
   private compose(): Screen {
@@ -446,6 +482,7 @@ class App {
         position: s.position,
         message: !this.token ? s.body : live ? s.body : "Connecting to EvenCoder...\nCheck the phone has internet.",
         card: live ? this.card : "",
+        cardAsk: live ? this.cardAsk : "",
       },
       strip: strip.text,
       stripLevel: strip.level,

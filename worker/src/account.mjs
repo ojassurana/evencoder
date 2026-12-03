@@ -10,6 +10,9 @@ import { DurableObject } from 'cloudflare:workers';
 import { TOOLS, buildInstructions } from './voice.mjs';
 
 const VOICE_MODEL = 'grok-voice-3.0';
+const ACTIVITY_MAX = 150;
+/** Tools that change something: each call is listed on the phone's Activity tab. */
+const ACTIONS = new Set(['start_task', 'add_terminal', 'remove_terminal', 'message_agent', 'message_all_agents', 'run_command', 'answer_prompt', 'interrupt', 'press_key', 'label_terminal', 'switch_device', 'add_device', 'rename_device', 'remove_device', 'background_job']);
 const PAIR_TTL = 10 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -111,6 +114,7 @@ export class Account extends DurableObject {
     this.send(ws, await this.screenFor(act, list));
     this.send(ws, await this.voiceConfig());
     this.send(ws, await this.artifactSnapshot());
+    this.send(ws, { type: 'activity_all', items: await this.activity() });
     if (dev?.online) this.send(this.deviceSocket(dev.id), { type: 'resend' });
   }
 
@@ -238,6 +242,7 @@ export class Account extends DurableObject {
     const act = await this.active();
     const r = act ? (await this.ctx.storage.get(`roster:${act}`)) ?? { roster: [], keyterms: [] } : { roster: [], keyterms: [] };
     const list = await this.deviceList();
+    const online = !!list.find((d) => d.id === act && d.online);
     const arts = await this.artifacts();
     const f = await this.focus();
     const fa = f.n ? arts.find((a) => a.n === f.n) : null;
@@ -252,7 +257,7 @@ export class Account extends DurableObject {
     const terms = new Set(['tmux', 'Claude', 'Claude Code', 'Pi', 'Exa', 'EvenCoder', 'git', 'npm', 'Cloudflare', 'Worker', 'localhost', ...(r.keyterms ?? []), ...list.map((d) => d.name)]);
     return {
       type: 'voice_config', model: VOICE_MODEL, reasoning: this.env.VOICE_REASONING || 'none',
-      instructions: buildInstructions(r.online === false ? [] : r.roster ?? [], phone, devices),
+      instructions: buildInstructions(r.online === false ? [] : r.roster ?? [], phone, devices, { projects: r.projects ?? [], jobs: online ? r.jobs ?? [] : [] }),
       tools: TOOLS, keyterms: [...terms].filter(Boolean).slice(0, 100),
     };
   }
@@ -325,20 +330,53 @@ export class Account extends DurableObject {
         return;
       }
       case 'roster': {
-        await this.ctx.storage.put(`roster:${id}`, { roster: msg.roster ?? [], keyterms: msg.keyterms ?? [] });
+        await this.ctx.storage.put(`roster:${id}`, { roster: msg.roster ?? [], keyterms: msg.keyterms ?? [], projects: msg.projects ?? [], jobs: msg.jobs ?? [] });
         if (id === act) this.toClients(await this.voiceConfig());
         return;
       }
       case 'tool_result': {
         const target = this.clients().find((c) => c.deserializeAttachment()?.cid === msg.cid);
         if (target) this.send(target, { type: 'tool_result', id: msg.id, output: msg.output, label: msg.label });
+        if (ACTIONS.has(msg.name)) await this.logAction(msg.name, msg.args ?? {}, msg, dev.name);
+        return;
+      }
+      case 'activity': {
+        // A background job started, printed something, or ended.
+        const it = msg.item ?? {};
+        if (!it.key) return;
+        await this.upsertActivity({
+          id: `${id}:${it.key}`, kind: 'job', n: it.n, title: String(it.title ?? '').slice(0, 300), detail: String(it.detail ?? '').slice(0, 200),
+          status: it.status, at: it.startedAt ?? Date.now(), endedAt: it.endedAt ?? null, exit: it.exit ?? null,
+          tail: String(it.tail ?? '').slice(-3000), device: dev.name, deviceId: id,
+        });
+        return;
+      }
+      case 'job_output': {
+        const target = this.clients().find((c) => c.deserializeAttachment()?.cid === msg.cid);
+        if (target) this.send(target, { type: 'job_output', id: `${id}:${msg.key}`, output: String(msg.output ?? '').slice(-400000), status: msg.status });
+        return;
+      }
+      case 'jobs_alive': {
+        // The agent restarted: its jobs from before are gone.
+        const alive = new Set(msg.keys ?? []);
+        const items = await this.activity();
+        let changed = false;
+        for (const a of items) {
+          if (a.kind === 'job' && a.deviceId === id && a.status === 'running' && !alive.has(a.id.slice(id.length + 1)) && !a.id.slice(id.length + 1).startsWith(msg.prefix ?? '\u0000')) {
+            a.status = 'lost';
+            a.endedAt = Date.now();
+            changed = true;
+            this.toClients({ type: 'activity', item: a });
+          }
+        }
+        if (changed) await this.ctx.storage.put('activity', items);
         return;
       }
       case 'alert':
         this.toClients({ type: 'alert', text: id === act ? msg.text : `${dev.name}: ${msg.text}` });
         return;
       case 'agent_event':
-        this.toClients({ type: 'agent_event', terminal: msg.terminal, text: id === act ? msg.text : `On ${dev.name}: ${msg.text}` });
+        this.toClients({ type: 'agent_event', terminal: msg.terminal, title: msg.title, text: id === act ? msg.text : `On ${dev.name}: ${msg.text}` });
         return;
       case 'artifact_add': {
         const a = await this.addArtifact({ ...msg.artifact, deviceId: id, device: dev.name });
@@ -374,6 +412,16 @@ export class Account extends DurableObject {
         this.send(ws, { type: 'pair_result', ok: !r.error, error: r.error ?? null, name: r.device?.name ?? null });
         return;
       }
+      case 'job': {
+        // The phone's Activity list: { action: 'output' | 'stop', id: '<device>:<key>' }.
+        const items = await this.activity();
+        const a = items.find((x) => x.id === msg.id);
+        if (!a || a.kind !== 'job') return;
+        const sock = this.deviceSocket(a.deviceId);
+        if (sock) this.send(sock, { type: 'job', action: msg.action, key: a.id.slice(a.deviceId.length + 1), cid });
+        else if (msg.action === 'output') this.send(ws, { type: 'job_output', id: a.id, output: a.tail ?? '', status: a.status, offline: true });
+        return;
+      }
       case 'device_switch': { const d = await this.findDevice(msg.id); if (d) await this.setActive(d.id); return; }
       case 'device_rename': await this.renameDevice(msg.id, msg.name); return;
       case 'device_remove': await this.removeDevice(msg.id); return;
@@ -387,7 +435,10 @@ export class Account extends DurableObject {
     const args = msg.args && typeof msg.args === 'object' ? msg.args : {};
     const local = this.localTools[msg.name];
     if (local) {
-      try { return await local.call(this, args); } catch (e) { return { output: `Tool failed: ${e.message}`, label: 'error' }; }
+      let r;
+      try { r = await local.call(this, args); } catch (e) { r = { output: `Tool failed: ${e.message}`, label: 'error' }; }
+      if (ACTIONS.has(msg.name)) await this.logAction(msg.name, args, r, 'EvenCoder');
+      return r;
     }
     if (msg.name === 'show_on_phone' && args.url && !/^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:/]|$)/i.test(args.url) && !args.path) {
       return this.localTools.show_link.call(this, args);
@@ -498,6 +549,58 @@ export class Account extends DurableObject {
     },
     async mic_off() { return { output: 'Mic is off until the user taps the glasses.', label: 'mic off - tap to talk' }; },
   };
+
+  // ------------------------------------------------------------------ activity
+
+  async activity() { return (await this.ctx.storage.get('activity')) ?? []; }
+
+  async upsertActivity(item) {
+    const items = await this.activity();
+    const i = items.findIndex((x) => x.id === item.id);
+    if (i >= 0) items[i] = { ...items[i], ...item };
+    else items.push(item);
+    while (items.length > ACTIVITY_MAX) items.shift();
+    await this.ctx.storage.put('activity', items);
+    this.toClients({ type: 'activity', item: i >= 0 ? items[i] : item });
+  }
+
+  /** One line for something the voice did, as the user would describe it. */
+  async logAction(name, args, result, device) {
+    const a = args ?? {};
+    const term = a.terminal !== undefined && a.terminal !== null && a.terminal !== '' ? `terminal ${a.terminal}` : 'the terminal on screen';
+    const clip = (x, n = 200) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const titles = {
+      start_task: () => `Task: ${clip(a.task)}`,
+      add_terminal: () => `New ${a.kind || 'claude'} terminal${a.folder || a.project ? ` in ${clip(a.folder || a.project, 60)}` : ''}`,
+      remove_terminal: () => `Closed ${term}`,
+      message_agent: () => `To ${term}: ${clip(a.message)}`,
+      message_all_agents: () => `To ${Array.isArray(a.terminals) && a.terminals.length ? `terminals ${a.terminals.join(', ')}` : 'every agent'}: ${clip(a.message)}`,
+      run_command: () => `$ ${clip(a.command, 300)}`,
+      answer_prompt: () => `Answered "${clip(a.answer, 60)}" in ${term}`,
+      interrupt: () => `Stopped ${term}`,
+      press_key: () => `Pressed ${clip(a.key, 20)}${Number(a.times) > 1 ? ` x${a.times}` : ''} in ${term}`,
+      label_terminal: () => `Labelled ${term}${a.name ? ` "${clip(a.name, 30)}"` : ''}`,
+      switch_device: () => `Switched to ${clip(a.device, 40)}`,
+      add_device: () => 'Paired a computer',
+      rename_device: () => `Renamed ${clip(a.device, 30)} to ${clip(a.name, 30)}`,
+      remove_device: () => `Unpaired ${clip(a.device, 40)}`,
+      background_job: () => `${a.action === 'stop' ? 'Stopped' : a.action === 'list' ? 'Listed' : 'Read'} background job${a.job ? ` #${a.job}` : 's'}`,
+    };
+    // Reading a job is not worth a row; stopping one is.
+    if (name === 'background_job' && a.action !== 'stop') return;
+    const out = String(result?.output ?? '');
+    const label = String(result?.label ?? '');
+    const status = /^NOT run/.test(out) ? 'held'
+      : /\?$/.test(label.trim()) ? 'asked'
+        : /^(No |There is no|Not sent|tmux|Could not|Tool failed|Unknown|Empty|error$|.*is offline)|could not|refused|failed|not found|no such|no terminals|is a shell$|is (claude|pi)$|exited|is asking something first|busy|offline/i.test(label) ? 'failed'
+          : 'ok';
+    await this.upsertActivity({
+      id: `a${Date.now().toString(36)}${rand(3)}`, kind: name === 'run_command' ? 'command' : 'action', tool: name,
+      title: (titles[name] ?? (() => name))(), detail: label.slice(0, 200), status, at: Date.now(), device,
+      // A visible command's output, so the phone can show it too.
+      tail: name === 'run_command' ? out.slice(-3000) : '',
+    });
+  }
 
   async renameDevice(id, name) {
     const all = await this.devices();

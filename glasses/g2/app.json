@@ -2,7 +2,7 @@
   "package_id": "com.ojassurana.evencoder",
   "edition": "202601",
   "name": "EvenCoder",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [

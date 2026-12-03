@@ -47,6 +47,15 @@ const ENTRY_MAX_CHARS = 220;
 
 type HistoryEntry = { at: number; who: "user" | "assistant" | "tool" | "update"; text: string };
 
+/**
+ * xAI keeps a conversation for 30 minutes after it goes quiet and replays it to a new session
+ * that asks for it by id (session resumption). The recap above is the fallback for when it cannot.
+ */
+const CONV_KEY = "evencoder.voice.conversation";
+const RESUME_MS = 25 * 60 * 1000;
+/** Speech while the session is still connecting is kept (up to this much) and sent once it opens. */
+const PREROLL_BYTES = SAMPLE_RATE * 2 * 6;
+
 const clip = (text: string, max: number) => {
   const t = text.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 3)}...` : t;
@@ -85,6 +94,11 @@ export class Voice {
   private history: HistoryEntry[] = [];
   /** Recap of what came before the current session, fixed when it opens. */
   private carried = "";
+  /** Conversation id this connection asked to resume, if any. */
+  private resumeId = "";
+  /** Audio captured before the session opened (the first words after a tap). */
+  private preroll: Uint8Array[] = [];
+  private prerollBytes = 0;
 
   constructor(private host: VoiceHost) {
     try {
@@ -94,6 +108,7 @@ export class Voice {
   }
 
   private remember(who: HistoryEntry["who"], text: string): void {
+    this.touchConversation();
     const t = clip(text, ENTRY_MAX_CHARS);
     if (!t) return;
     const now = Date.now();
@@ -147,7 +162,31 @@ export class Voice {
     this.gen++;
     clearTimeout(this.retryTimer);
     this.close();
+    this.dropPreroll();
     this.host.onState("off");
+  }
+
+  private dropPreroll(): void {
+    this.preroll = [];
+    this.prerollBytes = 0;
+  }
+
+  private savedConversation(): { id: string; at: number } | null {
+    try {
+      const c = JSON.parse(sessionStorage.getItem(CONV_KEY) || "null");
+      return c && typeof c.id === "string" && typeof c.at === "number" ? c : null;
+    } catch { return null; }
+  }
+
+  /** Marks the conversation as still in use (its 30-minute expiry restarts on activity). */
+  private touchConversation(id?: string): void {
+    const cur = id ?? this.savedConversation()?.id;
+    if (!cur) return;
+    try { sessionStorage.setItem(CONV_KEY, JSON.stringify({ id: cur, at: Date.now() })); } catch { /* best effort */ }
+  }
+
+  private forgetConversation(): void {
+    try { sessionStorage.removeItem(CONV_KEY); } catch { /* best effort */ }
   }
 
   private close(): void {
@@ -171,15 +210,20 @@ export class Voice {
     try {
       const { token, url, model } = await this.host.getToken();
       if (gen !== this.gen || !this.wanted) return;
-      const ws = new WebSocket(`${url}?model=${encodeURIComponent(this.config?.model || model)}`, [`xai-client-secret.${token}`]);
+      const saved = this.savedConversation();
+      this.resumeId = saved && Date.now() - saved.at < RESUME_MS ? saved.id : "";
+      const resume = this.resumeId ? `&conversation_id=${encodeURIComponent(this.resumeId)}` : "";
+      const ws = new WebSocket(`${url}?model=${encodeURIComponent(this.config?.model || model)}${resume}`, [`xai-client-secret.${token}`]);
       this.ws = ws;
       ws.onopen = () => {
         if (gen !== this.gen) return;
         this.open = true;
         this.attempt = 0;
-        this.carried = this.recap();
+        // Resuming: xAI replays the earlier turns itself. Otherwise hand over a recap.
+        this.carried = this.resumeId ? "" : this.recap();
         this.sendSession(true);
-        diag("voice-open");
+        this.flushPreroll();
+        diag("voice-open", { resume: !!this.resumeId });
         this.host.onState("listening");
       };
       ws.onmessage = (ev) => {
@@ -190,6 +234,8 @@ export class Voice {
       ws.onclose = (ev) => {
         if (gen !== this.gen) return;
         diag("voice-close", { code: ev.code, reason: ev.reason });
+        // A conversation that cannot be resumed must not make every reconnect fail.
+        if (this.resumeId && !this.open) this.forgetConversation();
         this.open = false;
         this.ws = null;
         this.retry(ev.reason || `closed (${ev.code})`);
@@ -222,18 +268,20 @@ export class Voice {
       session.instructions = c.instructions + this.carried;
       session.tools = c.tools;
     }
-    const transcription: Record<string, unknown> = { model: "grok-transcribe" };
+    // English, plus the names it would otherwise mishear (projects, terminals, tools).
+    const transcription: Record<string, unknown> = { model: "grok-transcribe", language_hint: "en" };
     if (c?.keyterms?.length) transcription.keyterms = c.keyterms;
     if (c?.reasoning) session.reasoning = { effort: c.reasoning };
     if (full) {
       session.voice = "eve";
       session.turn_detection = { type: "server_vad" };
+      session.resumption = { enabled: true };
       session.audio = {
         input: { format: { type: "audio/pcm", rate: SAMPLE_RATE }, transcription },
         // Nobody hears this: ask for the cheapest stream to carry and drop it on arrival.
         output: { format: { type: "audio/pcm", rate: 8000 } },
       };
-    } else if (c?.keyterms?.length) {
+    } else {
       session.audio = { input: { transcription } };
     }
     this.send({ type: "session.update", session });
@@ -241,7 +289,14 @@ export class Voice {
 
   /** PCM s16le 16 kHz mono, any chunk size. */
   sendAudio(bytes: Uint8Array): void {
-    if (!this.open) return;
+    if (!this.open) {
+      // Still connecting: keep the latest few seconds, so the first words are not lost.
+      if (!this.wanted) return;
+      this.preroll.push(bytes.slice());
+      this.prerollBytes += bytes.length;
+      while (this.prerollBytes > PREROLL_BYTES && this.preroll.length > 1) this.prerollBytes -= this.preroll.shift()!.length;
+      return;
+    }
     let o = 0;
     while (o < bytes.length) {
       const n = Math.min(bytes.length - o, CHUNK_BYTES - this.fill);
@@ -253,6 +308,13 @@ export class Voice {
         this.fill = 0;
       }
     }
+  }
+
+  private flushPreroll(): void {
+    const chunks = this.preroll;
+    this.dropPreroll();
+    if (chunks.length) diag("voice-preroll", { ms: Math.round(chunks.reduce((n, c) => n + c.length, 0) / (SAMPLE_RATE * 2) * 1000) });
+    for (const c of chunks) this.sendAudio(c);
   }
 
   /** A typed instruction (phone screen / testing), handled exactly like speech. */
@@ -290,6 +352,19 @@ export class Voice {
       diag("voice-event", type.includes("error") || type === "session.updated" ? ev : type);
     }
 
+    if (type === "conversation.created") {
+      const id = String((ev.conversation as { id?: string } | undefined)?.id ?? "");
+      if (!id) return;
+      if (this.resumeId && id !== this.resumeId) {
+        // The old conversation had expired: this is a fresh one, so give it the recap after all.
+        diag("voice-resume-missed", { wanted: this.resumeId, got: id });
+        this.resumeId = "";
+        this.carried = this.recap();
+        if (this.carried) this.sendSession(false);
+      }
+      this.touchConversation(id);
+      return;
+    }
     if (type === "error") {
       const err = ev.error as { message?: string } | undefined;
       console.warn("[voice] error", ev);
