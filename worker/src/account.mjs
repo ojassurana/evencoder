@@ -358,6 +358,17 @@ export class Account extends DurableObject {
       case 'comment': await this.comment(msg.n, msg.text, 'you (typed)'); return;
       case 'focus': await this.ctx.storage.put('focus', { n: msg.n ?? null, commenting: !!(msg.n && msg.commenting) }); this.toClients(await this.voiceConfig()); return;
       case 'remove_artifact': await this.removeArtifact(msg.n); return;
+      case 'note_add': {
+        // Text or a link sent from the phone.
+        const a = await this.addNote({ text: msg.text, title: msg.title, project: msg.project, by: 'phone' });
+        this.send(ws, { type: 'note_added', n: a?.n ?? null, error: a ? null : 'Nothing to send.' });
+        return;
+      }
+      case 'note_get': {
+        const text = (await this.ctx.storage.get(`note:${Number(msg.n)}`)) ?? '';
+        this.send(ws, { type: 'note_text', n: Number(msg.n), text });
+        return;
+      }
       case 'pair_claim': {
         const r = await this.claim(msg.code, msg.name);
         this.send(ws, { type: 'pair_result', ok: !r.error, error: r.error ?? null, name: r.device?.name ?? null });
@@ -462,7 +473,16 @@ export class Account extends DurableObject {
       const a = n ? (await this.artifacts()).find((x) => x.n === Number(n)) : null;
       if (!a) return { output: n ? `There is no artifact #${n}.` : 'No artifact given and none is open on the phone.', label: 'no such artifact' };
       const lines = a.comments.map((c) => `- ${c.by}, ${new Date(c.at).toISOString()}: ${c.text}`);
-      return { output: `${describeArtifact(a)}${a.path ? `\nFile on ${a.device || 'the computer'}: ${a.path}` : a.url ? `\nURL: ${a.url}` : ''}\nComments:\n${lines.join('\n') || '(none)'}`, label: `#${a.n}: ${a.comments.length} comments` };
+      const text = a.kind === 'note' ? (await this.ctx.storage.get(`note:${a.n}`)) ?? '' : '';
+      return {
+        output: `${describeArtifact(a)}${a.path ? `\nFile on ${a.device || 'the computer'}: ${a.path}` : a.url ? `\nURL: ${a.url}` : ''}${text ? `\nFull text:\n${text.slice(0, 12000)}${text.length > 12000 ? '\n[...cut]' : ''}` : ''}\nComments:\n${lines.join('\n') || '(none)'}`,
+        label: a.kind === 'note' ? `read note #${a.n}` : `#${a.n}: ${a.comments.length} comments`,
+      };
+    },
+    async save_note({ text, title, project }) {
+      const a = await this.addNote({ text, title, project, by: 'voice' });
+      if (!a) return { output: 'Nothing to save.', label: 'empty note' };
+      return { output: `Saved as #${a.n} on the phone (${a.kind === 'note' ? 'note' : 'link'} "${a.title}", project ${a.project}).`, label: `saved #${a.n}: ${a.title}` };
     },
     async add_comment({ artifact, text }) {
       const f = await this.focus();
@@ -524,11 +544,42 @@ export class Account extends DurableObject {
     while (items.length > 300) {
       const old = items.shift();
       if (old.secret) this.ctx.waitUntil(this.deleteFiles(old.secret));
+      if (old.kind === 'note') this.ctx.waitUntil(this.ctx.storage.delete(`note:${old.n}`));
     }
     await this.saveArtifacts(items);
     this.toClients(await this.artifactSnapshot());
-    this.toClients({ type: 'artifact_new', n: a.n, title: a.title, kind: a.kind });
+    // Things the user sent themselves do not need a "look at your phone".
+    if (!fields.quiet) this.toClients({ type: 'artifact_new', n: a.n, title: a.title, kind: a.kind });
     this.toClients(await this.voiceConfig());
+    return a;
+  }
+
+  /**
+   * Text or a link the user sent (from the phone, or said "save this as a note").
+   * A single link becomes a link card; anything else a note. Note text lives in its own
+   * storage key, so long notes never bloat the artifact list.
+   */
+  async addNote({ text, title, project, by }) {
+    const t = String(text ?? '').replace(/\r\n/g, '\n').trim().slice(0, 100000);
+    if (!t) return null;
+    const from = by === 'voice' ? 'said to EvenCoder' : 'from your phone';
+    const proj = String(project ?? '').trim().slice(0, 40) || 'notes';
+    if (/^https?:\/\/\S+$/i.test(t) || /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(t)) {
+      const u = /^https?:\/\//i.test(t) ? t : `https://${t}`;
+      let host = 'link';
+      try { host = new URL(u).host; } catch { /* keep as note */ }
+      if (host !== 'link') {
+        const ext = (new URL(u).pathname.match(/\.(\w+)$/)?.[1] ?? '').toLowerCase();
+        const kind = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif'].includes(ext) ? 'image' : ext === 'pdf' ? 'pdf' : ['mp4', 'mov', 'webm', 'm4v'].includes(ext) ? 'video' : 'link';
+        return this.addArtifact({ url: u, kind, title: String(title || host).slice(0, 80), source: `${host} (${from})`, project: proj, quiet: true });
+      }
+    }
+    const firstLine = t.split('\n').find((l) => l.trim())?.trim() ?? 'Note';
+    const a = await this.addArtifact({
+      kind: 'note', title: String(title || firstLine).slice(0, 80), source: `${t.length.toLocaleString('en')} characters, ${from}`,
+      preview: t.slice(0, 280), chars: t.length, project: proj, quiet: true,
+    });
+    await this.ctx.storage.put(`note:${a.n}`, t);
     return a;
   }
 
@@ -580,6 +631,7 @@ export class Account extends DurableObject {
     if (!a) return false;
     await this.saveArtifacts(items.filter((x) => x !== a));
     if (a.secret) this.ctx.waitUntil(this.deleteFiles(a.secret));
+    if (a.kind === 'note') await this.ctx.storage.delete(`note:${a.n}`);
     const f = await this.focus();
     if (f.n === a.n) await this.ctx.storage.put('focus', { n: null, commenting: false });
     this.toClients(await this.artifactSnapshot());
@@ -604,12 +656,13 @@ export class Account extends DurableObject {
 }
 
 function describeArtifact(a) {
-  return `#${a.n} ${a.signin ? 'sign-in link' : a.kind} "${a.title}" [project ${a.project || 'other'}] (${a.source}${a.device ? ` on ${a.device}` : ''}${a.terminal ? `, from terminal ${a.terminal}` : ''})${a.note ? ` ${a.note}` : ''}, ${a.comments.length} comment${a.comments.length === 1 ? '' : 's'}`;
+  return `#${a.n} ${a.signin ? 'sign-in link' : a.kind === 'note' ? 'text note' : a.kind} "${a.title}" [project ${a.project || 'other'}] (${a.source}${a.device ? ` on ${a.device}` : ''}${a.terminal ? `, from terminal ${a.terminal}` : ''})${a.note ? ` ${a.note}` : ''}, ${a.comments.length} comment${a.comments.length === 1 ? '' : 's'}`;
 }
 
 function publicArtifact(a) {
   return {
     n: a.n, title: a.title, kind: a.kind, source: a.source, url: a.url ?? null, project: a.project || 'other', note: a.note ?? null, signin: !!a.signin,
+    preview: a.kind === 'note' ? a.preview ?? '' : null,
     file: a.secret ? `/f/${a.secret}/${encodeURIComponent(a.entry).replace(/%2F/g, '/')}` : null,
     createdAt: a.createdAt, terminal: a.terminal ? `${a.terminal}${a.device ? ` on ${a.device}` : ''}` : a.device ?? null, comments: a.comments,
   };

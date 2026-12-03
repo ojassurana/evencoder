@@ -59,11 +59,26 @@
     padding: 10px; border: 1px solid var(--line); background: var(--panel); border-radius: var(--r); cursor: pointer;
   }
   .card > span { min-width: 0; }
-  .card .del {
+  .card .btns { display: flex; gap: 6px; }
+  .card .dl svg { width: 18px; height: 18px; }
+  .card .dl, .card .del {
     width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted);
     display: grid; place-items: center; font-size: 18px; line-height: 1;
   }
   .card.signin { border-color: var(--warn); }
+  .send { display: grid; gap: 8px; margin: 0 0 14px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+  .send textarea {
+    width: 100%; min-height: 46px; max-height: 40vh; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--bg); font: inherit; font-size: 15px;
+  }
+  .send-row { display: flex; align-items: center; gap: 8px; }
+  .send-row select { min-height: 38px; max-width: 45%; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); font: inherit; font-size: 14px; color: var(--text); }
+  .send-row button { margin-left: auto; min-height: 38px; padding: 0 18px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  .send-msg { font-size: 12.5px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #v-body:has(.note-view) { display: block; min-height: 0; background: var(--panel); }
+  .note-view { width: 100%; background: var(--panel); }
+  #v-body .note-view pre { margin: 0; padding: 14px 16px; max-height: 70vh; overflow: auto; font: 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .note-view .copy { margin: 0 16px 14px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); font-weight: 600; }
   .card.signin .pill { background: var(--warn); color: #1d1300; }
   .chips { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 12px; padding-bottom: 2px; scrollbar-width: none; }
   .chips button {
@@ -175,6 +190,14 @@
   </nav>
 
   <section id="tab-artifacts">
+    <form id="send-note" class="send">
+      <textarea id="note-text" rows="2" placeholder="Send text or a link to EvenCoder" aria-label="Text or link to send"></textarea>
+      <div class="send-row">
+        <select id="note-project" aria-label="Project"><option value="notes">notes</option></select>
+        <span id="note-msg" class="send-msg" aria-live="polite"></span>
+        <button type="submit">Send</button>
+      </div>
+    </form>
     <div class="chips" id="chips" role="toolbar" aria-label="Projects"></div>
     <div id="list"></div>
     <div id="empty"><b>Nothing here yet</b>When an agent makes an image, page, PDF or video, it shows up here.<br>Or say "show me that on my phone".</div>
@@ -211,6 +234,7 @@
     <button id="v-back" type="button" aria-label="Back">&#8249; Back</button>
     <div class="vtitle"><b id="v-title"></b><span id="v-meta"></span></div>
     <a id="v-open" target="_blank" rel="noopener">Open</a>
+    <button id="v-download" type="button" aria-label="Download">Download</button>
     <button id="v-delete" type="button" aria-label="Remove from phone">Remove</button>
   </div>
   <div class="vscroll">

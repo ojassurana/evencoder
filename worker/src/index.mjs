@@ -69,6 +69,11 @@ export default {
       if (MIME[ext]) headers.set('content-type', MIME[ext]);
       headers.set('etag', obj.httpEtag);
       if (!('body' in obj)) return new Response(null, { status: 304, headers });
+      // ?dl=1: save the file instead of showing it.
+      if (url.searchParams.has('dl')) {
+        const name = decodeURIComponent(f[2]).split('/').pop().replace(/["\\\r\n]/g, '_');
+        headers.set('content-disposition', `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+      }
       if (ranged && obj.range) {
         const { offset = 0, length = obj.size - offset } = obj.range;
         headers.set('content-range', `bytes ${offset}-${offset + length - 1}/${obj.size}`);

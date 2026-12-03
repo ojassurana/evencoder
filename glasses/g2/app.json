@@ -2,7 +2,7 @@
   "package_id": "com.ojassurana.evencoder",
   "edition": "202601",
   "name": "EvenCoder",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -13,8 +13,15 @@
     {
       "name": "network",
       "desc": "Connects to your EvenCoder server, which relays to your paired computers, and to the Grok voice service.",
-      "whitelist": ["https://evencoder.ojassurana.com", "wss://evencoder.ojassurana.com", "https://api.x.ai", "wss://api.x.ai"]
+      "whitelist": [
+        "https://evencoder.ojassurana.com",
+        "wss://evencoder.ojassurana.com",
+        "https://api.x.ai",
+        "wss://api.x.ai"
+      ]
     }
   ],
-  "supported_languages": ["en"]
+  "supported_languages": [
+    "en"
+  ]
 }

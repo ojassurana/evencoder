@@ -61,10 +61,12 @@ export const TOOLS = [
       terminal: T,
     }),
   fn('list_artifacts', 'What is on the phone, newest first, grouped by project, with comment counts.', { project: { type: 'string', description: 'Only this project.' } }),
-  fn('read_comments', 'Read the comments on an artifact (default: the one open on the phone), plus its file or URL, e.g. to pass them to an agent.',
+  fn('read_comments', 'Read an artifact (default: the one open on the phone): its comments, its file or URL, and for a text note its full text, e.g. to pass it to an agent.',
     { artifact: { type: 'integer', description: 'Artifact number. Omit for the one open on the phone.' } }),
   fn('add_comment', 'Save what the user says as a comment on an artifact (default: the one open on the phone). Keep their words.',
     { text: { type: 'string' }, artifact: { type: 'integer' } }, ['text']),
+  fn('save_note', 'Save text (or a link) as a note on the phone, e.g. "note that down", "save this for later", or an answer worth keeping.',
+    { text: { type: 'string' }, title: { type: 'string' }, project: { type: 'string', description: 'Default: notes.' } }, ['text']),
   fn('remove_artifact', 'Remove an artifact from the phone.', { artifact: { type: 'integer' } }, ['artifact']),
 
   // computers: every paired device; tools act on the active one
@@ -111,6 +113,7 @@ Rules:
 - "Status"/"what's going on" -> check_status with no terminal.
 - Something visual (a screenshot, image, chart, PDF, video, web page, a running dev server, a link) -> show_on_phone, also when an [update] says an agent created or mentions one. The phone is a viewer; only use it for things worth seeing.
 - Links that terminals or agents open (logins like "connect Slack" in Composio, CLI sign-ins) go to the phone by themselves as sign-in links. Tell the user to finish it on the phone, with the one-time code if the list shows one. They complete it there; the terminal picks it up.
+- Notes: the user can send text and links from the phone (text notes, link cards). "Send my note to claude", "use the text I pasted", "what did I send" -> read_comments for that note (or the one open), then message_agent with its text. "Note that down", "save this" -> save_note.
 - Comments: "comment on that: ... or anything said while the user is commenting on the phone -> add_comment. "What did I say about the mockup", "send my comments to claude" -> read_comments (then message_agent with them, plus the file path).
 - "Hide/collapse the toolbar", "full width" -> toolbar.
 - Searching the internet: whenever the user says search, search the internet, look it up, google it, find online, check the web, or asks about anything current or outside the terminals (docs, an error message, versions, news, prices), ALWAYS call web_search (Exa). Never answer those from your own memory. Then answer in up to 30 words. "Look it up and tell claude" -> web_search, then message_agent with what you found.

@@ -145,7 +145,7 @@ class App {
     });
 
     if (!this.token) {
-      this.screen.body = "Not paired.\nScan the QR code printed by\nthe hub on your computer.";
+      this.screen.body = "Not paired.\nOpen EvenCoder from Even Hub\nor use its pairing link.";
       await this.display.init(this.compose());
       this.draw();
       return;
@@ -250,6 +250,12 @@ class App {
         return;
       case "devices":
         this.phone.setDevices(msg.items);
+        return;
+      case "note_added":
+        this.phone.noteAdded(msg.n, msg.error);
+        return;
+      case "note_text":
+        this.phone.noteText(msg.n, msg.text);
         return;
       case "pair_result":
         this.phone.pairResult(msg.ok, msg.error, msg.name);
@@ -465,7 +471,7 @@ class App {
         ? "Computer offline"
         : this.host || "Connected";
     $("sub").textContent = !this.token
-      ? "Scan the QR code printed by the hub on your computer."
+      ? "Open EvenCoder from Even Hub, or use its pairing link."
       : this.hubOpen
         ? `Connected to ${this.host || "your computer"}. Tap the glasses to switch the mic on or off.`
         : "Reconnecting to EvenCoder...";

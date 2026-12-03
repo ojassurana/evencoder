@@ -33,6 +33,8 @@ export type HubMessage =
   | { type: "artifact_new"; n: number; title: string; kind: string }
   | { type: "devices"; items: import("./phone").Device[]; active: string | null }
   | { type: "pair_result"; ok: boolean; error: string | null; name: string | null }
+  | { type: "note_added"; n: number | null; error: string | null }
+  | { type: "note_text"; n: number; text: string }
   | { type: "tool_result"; id: string; output: string; label: string }
   | { type: "alert"; text: string }
   | { type: "pong"; t: number };

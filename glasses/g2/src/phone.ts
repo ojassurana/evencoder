@@ -5,7 +5,7 @@ export interface Comment { id: string; text: string; by: string; at: number }
 export interface Artifact {
   n: number;
   title: string;
-  kind: "image" | "pdf" | "video" | "audio" | "html" | "text" | "link" | "file";
+  kind: "image" | "pdf" | "video" | "audio" | "html" | "text" | "link" | "file" | "note";
   source: string;
   url: string | null;
   file: string | null;
@@ -16,6 +16,8 @@ export interface Artifact {
   /** e.g. "code ABCD-1234" for device sign-ins */
   note: string | null;
   signin: boolean;
+  /** Start of a text note (the full text is fetched when it is opened). */
+  preview: string | null;
 }
 
 interface PhoneHost {
@@ -35,6 +37,8 @@ const ICONS: Record<string, string> = {
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   file: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
+  note: '<path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4"/><path d="M8.5 9h7M8.5 12.5h5"/>',
+  download: '<path d="M12 4v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19h14"/>',
 };
 const icon = (k: string) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] ?? ICONS.file}</svg>`;
@@ -62,6 +66,9 @@ export class Phone {
   private commentsAtSpeak = 0;
   /** Project filter; null = all. */
   private project: string | null = null;
+  /** Full text of notes fetched so far. */
+  private noteTexts = new Map<number, string>();
+  private noteWaiters = new Map<number, ((t: string) => void)[]>();
 
   constructor(private host: PhoneHost) {
     document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) =>
@@ -74,6 +81,18 @@ export class Phone {
       if (!code) return;
       $("pair-msg").textContent = "Adding...";
       this.host.send({ type: "pair_claim", code });
+    });
+    $("v-download").addEventListener("click", () => {
+      const a = this.current();
+      if (a) void this.download(a);
+    });
+    $("send-note").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const box = $("note-text") as HTMLTextAreaElement;
+      const text = box.value.trim();
+      if (!text) return;
+      $("note-msg").textContent = "Sending...";
+      this.host.send({ type: "note_add", text, project: ($("note-project") as HTMLSelectElement).value });
     });
     $("v-delete").addEventListener("click", () => {
       if (this.open !== null) this.host.send({ type: "remove_artifact", n: this.open });
@@ -156,12 +175,93 @@ export class Phone {
     }
   }
 
+  /** The Worker saved what was sent from the box. */
+  noteAdded(n: number | null, error: string | null): void {
+    $("note-msg").textContent = error ?? "Sent";
+    if (n !== null) {
+      ($("note-text") as HTMLTextAreaElement).value = "";
+      this.fresh.add(n);
+      this.render();
+      setTimeout(() => { if ($("note-msg").textContent === "Sent") $("note-msg").textContent = ""; }, 2500);
+    }
+  }
+
+  /** Full text of a note, from the Worker. */
+  noteText(n: number, text: string): void {
+    this.noteTexts.set(n, text);
+    for (const w of this.noteWaiters.get(n) ?? []) w(text);
+    this.noteWaiters.delete(n);
+  }
+
+  private fetchNote(n: number): Promise<string> {
+    const have = this.noteTexts.get(n);
+    if (have !== undefined) return Promise.resolve(have);
+    return new Promise((res) => {
+      const list = this.noteWaiters.get(n) ?? [];
+      list.push(res);
+      this.noteWaiters.set(n, list);
+      if (list.length === 1) this.host.send({ type: "note_get", n });
+    });
+  }
+
+  private canDownload(a: Artifact): boolean {
+    return !!a.file || a.kind === "note";
+  }
+
+  private fileName(a: Artifact): string {
+    if (a.kind === "note") return `${a.title.replace(/[^\w .-]+/g, "").trim().slice(0, 50) || "note"}.txt`;
+    return decodeURIComponent((a.file ?? "").split("/").pop() || "file");
+  }
+
+  /**
+   * Saves an artifact to the phone. The share sheet ("Save to Files", "Save Image", AirDrop)
+   * where the app allows it, else a normal download, else the browser.
+   */
+  private async download(a: Artifact): Promise<void> {
+    const name = this.fileName(a);
+    const btn = $("v-download");
+    const label = btn.textContent;
+    btn.textContent = "Saving...";
+    try {
+      const blob = a.kind === "note"
+        ? new Blob([await this.fetchNote(a.n)], { type: "text/plain;charset=utf-8" })
+        : await fetch(this.src(a)).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob(); });
+      const file = new File([blob], name, { type: blob.type || "application/octet-stream" });
+      const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+      if (nav.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: a.title });
+        return;
+      }
+      const u = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = u;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") return; // closed the share sheet
+      if (a.file) window.open(`${this.src(a)}?dl=1`, "_blank");
+    } finally {
+      btn.textContent = label;
+    }
+  }
+
   /** Project chips and the list, grouped by project. */
   private render(): void {
     const items = this.items;
     $("count").textContent = String(items.length);
     $("empty").hidden = items.length > 0;
     const projects = [...new Set(items.map((a) => a.project))];
+    // The send box offers every project the list has, plus "notes".
+    const sel = $("note-project") as HTMLSelectElement;
+    const keep = sel.value || "notes";
+    const opts = ["notes", ...projects.filter((p) => p !== "notes")];
+    if (sel.options.length !== opts.length || [...sel.options].some((o, i) => o.value !== opts[i])) {
+      sel.innerHTML = opts.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+      sel.value = opts.includes(keep) ? keep : "notes";
+    }
     if (this.project && !projects.includes(this.project)) this.project = null;
     const chips = $("chips");
     chips.hidden = projects.length < 2;
@@ -196,7 +296,13 @@ export class Phone {
     b.tabIndex = 0;
     const thumb = a.kind === "image" ? `<span class="thumb" style="background-image:url('${esc(this.src(a))}')"></span>` : `<span class="thumb">${icon(a.kind)}</span>`;
     const kind = a.signin ? "sign in" : a.kind;
-    b.innerHTML = `${thumb}<span><b>${esc(a.title)}</b><small>${esc(a.source)}</small><span class="meta"><span class="pill">${kind}</span>#${a.n} &middot; ${ago(a.createdAt)}${a.comments.length ? ` &middot; ${a.comments.length} comment${a.comments.length > 1 ? "s" : ""}` : ""}</span></span><button class="del" type="button" aria-label="Delete ${esc(a.title)}">&times;</button>`;
+    const sub = a.kind === "note" && a.preview ? a.preview.replace(/\s+/g, " ") : a.source;
+    const dl = this.canDownload(a) ? `<button class="dl" type="button" aria-label="Download ${esc(a.title)}">${icon("download")}</button>` : "";
+    b.innerHTML = `${thumb}<span><b>${esc(a.title)}</b><small>${esc(sub)}</small><span class="meta"><span class="pill">${kind}</span>#${a.n} &middot; ${ago(a.createdAt)}${a.comments.length ? ` &middot; ${a.comments.length} comment${a.comments.length > 1 ? "s" : ""}` : ""}</span></span><span class="btns">${dl}<button class="del" type="button" aria-label="Delete ${esc(a.title)}">&times;</button></span>`;
+    b.querySelector(".dl")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void this.download(a);
+    });
     b.addEventListener("click", () => this.show(a.n));
     b.addEventListener("keydown", (e) => { if (e.key === "Enter") this.show(a.n); });
     b.querySelector(".del")!.addEventListener("click", (e) => {
@@ -232,6 +338,7 @@ export class Phone {
     const open = $("v-open") as HTMLAnchorElement;
     open.href = url;
     open.hidden = !url;
+    $("v-download").hidden = !this.canDownload(a);
     const body = $("v-body");
     const hint = $("v-hint");
     hint.hidden = true;
@@ -256,6 +363,33 @@ export class Phone {
       return;
     }
     switch (a.kind) {
+      case "note": {
+        const box = document.createElement("div");
+        box.className = "note-view";
+        const pre = document.createElement("pre");
+        pre.textContent = a.preview ?? "";
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "copy";
+        copy.textContent = "Copy text";
+        box.append(pre, copy);
+        body.appendChild(box);
+        void this.fetchNote(a.n).then((t) => { if (this.open === a.n) pre.textContent = t; });
+        copy.addEventListener("click", async () => {
+          const t = await this.fetchNote(a.n);
+          try { await navigator.clipboard.writeText(t); copy.textContent = "Copied"; }
+          catch {
+            // Clipboard blocked: select the text so the system copy menu can take it.
+            const r = document.createRange();
+            r.selectNodeContents(pre);
+            getSelection()?.removeAllRanges();
+            getSelection()?.addRange(r);
+            copy.textContent = "Selected - use Copy";
+          }
+          setTimeout(() => { copy.textContent = "Copy text"; }, 2000);
+        });
+        break;
+      }
       case "image": {
         const img = document.createElement("img");
         img.src = url;
