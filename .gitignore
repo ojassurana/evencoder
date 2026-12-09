@@ -10,6 +10,7 @@ node_modules/
 worker/public/
 worker/.agent-stage/
 glasses/g2/dist/
+glasses/g2/app.packaged.json
 *.ehpk
 pair-qr.png
 .zsh_history

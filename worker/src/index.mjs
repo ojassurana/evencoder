@@ -1,4 +1,4 @@
-// EvenCoder Worker: the one public endpoint at evencoder.ojassurana.com.
+// EvenCoder Worker: the one public endpoint of an EvenCoder server.
 //
 //   /g2/...               the glasses + phone app (static)
 //   /install              the one-line installer for a computer (curl ... | bash)
@@ -47,7 +47,9 @@ export default {
     if (p === '/health') return json({ ok: true, app: 'evencoder' });
     if (p === '/install' || p === '/install.sh') {
       const r = await env.ASSETS.fetch(new Request(`${url.origin}/install.sh`));
-      return new Response(r.body, { headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'no-cache' } });
+      // The installer talks back to whichever address it was fetched from.
+      const script = (await r.text()).replaceAll('__EVENCODER_SERVER__', url.origin);
+      return new Response(script, { headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'no-cache' } });
     }
 
     // Computers pairing and connecting.

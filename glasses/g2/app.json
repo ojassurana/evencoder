@@ -14,8 +14,8 @@
       "name": "network",
       "desc": "Connects to your EvenCoder server, which relays to your paired computers, and to the Grok voice service.",
       "whitelist": [
-        "https://evencoder.ojassurana.com",
-        "wss://evencoder.ojassurana.com",
+        "https://your-evencoder-server.example",
+        "wss://your-evencoder-server.example",
         "https://api.x.ai",
         "wss://api.x.ai"
       ]

@@ -5,7 +5,7 @@ DIR="${EVENCODER_HOME:-$HOME/.evencoder}"
 APP="$DIR/app"
 NODE="$(cat "$DIR/node-path" 2>/dev/null || command -v node || true)"
 SERVER="$(sed -n 's/.*"server": *"\([^"]*\)".*/\1/p' "$DIR/config.json" 2>/dev/null | head -1)"
-SERVER="${SERVER:-${EVENCODER_SERVER:-https://evencoder.ojassurana.com}}"
+SERVER="${SERVER:-${EVENCODER_SERVER:-}}"
 LABEL="com.ojassurana.evencoder"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 UNIT="$HOME/.config/systemd/user/evencoder.service"
@@ -54,7 +54,7 @@ case "${1:-help}" in
   status) svc status; [ -f "$DIR/config.json" ] && echo "paired: yes ($SERVER)" || echo "paired: no (run: evencoder pair)" ;;
   logs) tail -n "${2:-60}" -f "$DIR/agent.log" ;;
   attach) exec tmux attach ;;
-  update) curl -fsSL "$SERVER/install" | bash ;;
+  update) [ -n "$SERVER" ] || { echo "no server known: set EVENCODER_SERVER=https://<your-worker>" >&2; exit 2; }; curl -fsSL "$SERVER/install" | bash ;;
   run) shift; exec "$NODE" "$APP/agent.mjs" run "$@" ;;
   uninstall)
     svc stop || true

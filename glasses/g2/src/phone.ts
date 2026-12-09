@@ -98,6 +98,7 @@ export class Phone {
   private tabNow: "artifacts" | "activity" | "devices" | "glasses" = "artifacts";
 
   constructor(private host: PhoneHost) {
+    $("install-cmd").textContent = `curl -fsSL ${host.base}/install | bash`;
     document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) =>
       b.addEventListener("click", () => this.tab(b.dataset.tab as "artifacts" | "activity" | "devices" | "glasses")),
     );

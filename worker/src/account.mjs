@@ -80,6 +80,7 @@ export class Account extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const p = url.pathname;
+    this.serverHost = url.host;
     if (p === '/api/ws') return this.acceptClient(request);
     if (p === '/device/ws') return this.acceptDevice(request);
     if (p === '/pair/start' && request.method === 'POST') return this.pairStart(request);
@@ -233,7 +234,7 @@ export class Account extends DurableObject {
     const cached = id ? await this.ctx.storage.get(`screen:${id}`) : null;
     if (dev?.online && cached) return { ...cached, type: 'screen' };
     const msg = !dev
-      ? 'No computer paired yet.\nOn the computer run:\ncurl -fsSL evencoder.ojassurana.com/install | bash\nthen say "add device" and the code.'
+      ? `No computer paired yet.\nOn the computer run:\ncurl -fsSL ${this.serverHost ?? '<your-server>'}/install | bash\nthen say "add device" and the code.`
       : `${dev.name} is offline.\nIt reconnects by itself when it is\nback online. Or say "switch device".`;
     return { type: 'screen', rail: '-', items: [], title: dev?.name ?? 'EvenCoder', head: dev ? `${dev.name}  offline` : 'EvenCoder', status: '', grid: null, body: msg, offline: true };
   }

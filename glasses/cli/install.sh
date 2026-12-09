@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # EvenCoder installer: lets your Even G2 glasses drive this computer's terminals.
 #
-#   curl -fsSL https://evencoder.ojassurana.com/install | bash
+#   curl -fsSL https://<your-evencoder-server>/install | bash
+#
+# The server fills in its own address below when it serves this file.
 #
 # Installs into ~/.evencoder (no sudo needed except, on Linux, to install tmux if missing),
 # prints a pairing code to enter in the EvenCoder phone app, and runs the agent as a
 # background service that starts at login and reconnects by itself.
 set -euo pipefail
 
-SERVER="${EVENCODER_SERVER:-https://evencoder.ojassurana.com}"
+SERVER="${EVENCODER_SERVER:-__EVENCODER_SERVER__}"
+case "$SERVER" in http://*|https://*) ;; *) echo "Set EVENCODER_SERVER=https://<your-evencoder-server> and run this again." >&2; exit 1 ;; esac
+SERVER="${SERVER%/}"
 DIR="${EVENCODER_HOME:-$HOME/.evencoder}"
 NODE_MIN=20
 NODE_VER="v22.12.0"

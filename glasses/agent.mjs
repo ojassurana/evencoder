@@ -41,7 +41,7 @@ function parseArgs(argv) {
   pair            get a pairing code for the EvenCoder app, then wait until it is entered
   run             connect to EvenCoder and serve this computer's terminals (default)
 
-  --server <url>  EvenCoder server (default https://evencoder.ojassurana.com)
+  --server <url>  your EvenCoder server (the Worker you deployed); remembered after pairing
   --name <name>   name this computer shows up as (pair)
   --port <n>      local port for links opened in terminals (default 7717)
   --cwd <dir>     folder for new terminals when none is named (default: home)
@@ -73,7 +73,7 @@ function saveConfig(c) {
   });
 }
 const CONFIG = loadConfig();
-const SERVER = (OPT.server || process.env.EVENCODER_SERVER || CONFIG.server || 'https://evencoder.ojassurana.com').replace(/\/+$/, '');
+const SERVER = (OPT.server || process.env.EVENCODER_SERVER || CONFIG.server || '').replace(/\/+$/, '');
 // Lets this machine's terminals hand links to the agent (bin/open); local only.
 if (!CONFIG.localOpenToken) CONFIG.localOpenToken = randomBytes(18).toString('base64url');
 const SECRETS = { LOCAL_OPEN_TOKEN: CONFIG.localOpenToken };
@@ -1976,6 +1976,7 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
 async function main() {
+  if (!SERVER) { console.error('No EvenCoder server set. Run the install command from your own server, or pass --server https://<your-worker>'); process.exit(2); }
   if (OPT.cmd === 'pair') {
     await pair();
     process.exit(0);

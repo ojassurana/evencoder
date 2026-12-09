@@ -19,9 +19,18 @@ if (packaged) {
   const get = (k) => (env.match(new RegExp(`^${k}=(.+)$`, "m"))?.[1] ?? "").trim();
   // The packaged app is private to the owner: it carries the user token for the Worker.
   bakedToken = get("USER_TOKEN") || get("DEVICE_TOKEN");
-  const host = get("PUBLIC_HOSTNAME") || "evencoder.ojassurana.com";
+  const host = get("PUBLIC_HOSTNAME");
   if (!bakedToken) throw new Error("USER_TOKEN missing from .secrets.env");
+  if (!host) throw new Error("PUBLIC_HOSTNAME (your Worker's hostname) missing from .secrets.env");
   apiBase = `https://${host}`;
+  // The manifest that gets packed: app.json with your server allowed, and your own
+  // Even Hub package id if EVENHUB_PACKAGE_ID is set.
+  const manifest = JSON.parse(await readFile(resolve(here, "app.json"), "utf8"));
+  manifest.package_id = get("EVENHUB_PACKAGE_ID") || manifest.package_id;
+  for (const p of manifest.permissions ?? []) {
+    if (p.name === "network") p.whitelist = [`https://${host}`, `wss://${host}`, "https://api.x.ai", "wss://api.x.ai"];
+  }
+  await writeFile(resolve(here, "app.packaged.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
 
 async function copyHtml() {

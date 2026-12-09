@@ -1,0 +1,36 @@
+{
+  "name": "evencoder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Voice-drive the terminals on any of your computers from Even Realities G2 glasses.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "npm install --prefix glasses --no-audit --no-fund && node worker/build.mjs",
+    "deploy": "npm run build && node scripts/deploy.mjs",
+    "dev": "npm run build && wrangler dev"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "wrangler": "^4.166.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "USER_TOKEN": {
+        "description": "The password your glasses app uses to reach this Worker. Make up a long random string (for example with `openssl rand -hex 32`) and keep it: you need it once to open the app."
+      },
+      "XAI_API_KEY": {
+        "description": "Your xAI API key from [console.x.ai](https://console.x.ai), used for Grok voice control and one-line terminal summaries."
+      },
+      "EXA_API_KEY": {
+        "description": "Your Exa API key from [dashboard.exa.ai](https://dashboard.exa.ai), used when you ask the voice assistant to search the web."
+      },
+      "VOICE_REASONING": {
+        "description": "How hard Grok thinks before acting: `high`, `low` or `none`."
+      }
+    }
+  }
+}

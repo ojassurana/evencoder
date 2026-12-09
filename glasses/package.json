@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node g2/build.mjs",
     "typecheck": "tsc --noEmit -p g2",
-    "package": "node g2/build.mjs --package && evenhub pack g2/app.json g2/dist -o evencoder.ehpk --sdk-ver 0.0.16",
+    "package": "node g2/build.mjs --package && evenhub pack g2/app.packaged.json g2/dist -o evencoder.ehpk --sdk-ver 0.0.16",
     "agent": "node agent.mjs run"
   },
   "engines": {

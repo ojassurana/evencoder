@@ -1,0 +1,5 @@
+# Worker secrets. Copy to .dev.vars for `npm run dev`; in production set each one with
+# `npx wrangler secret put NAME` (the Deploy to Cloudflare button asks for them).
+USER_TOKEN=
+XAI_API_KEY=
+EXA_API_KEY=
